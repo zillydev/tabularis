@@ -2,8 +2,8 @@
 #
 # Quick start:
 #   make install      # deps + release build + copy .app into /Applications
-#   make dev          # run the app in dev mode (hot reload)
-#   make dev-no-reload [PORT=5173]   # dev mode, hot reload OFF, custom port
+#   make dev [PORT=5173]   # run the app in dev mode, hot reload OFF, custom port
+#   make dev-hot           # run the app in dev mode with hot reload (HMR)
 #
 # Requires: pnpm, node, cargo/rustc (Rust toolchain), and on macOS the Xcode
 # command-line tools. `make doctor` checks these.
@@ -16,7 +16,7 @@ MACOS_APP   := $(BUNDLE_DIR)/macos/$(APP_NAME).app
 INSTALL_DIR := /Applications
 INSTALLED   := $(INSTALL_DIR)/$(APP_NAME).app
 
-# Vite dev-server port for `dev-no-reload` (override: make dev-no-reload PORT=4000)
+# Vite dev-server port for `make dev` (override: make dev PORT=4000)
 PORT        ?= 5173
 
 # Detect OS so `install` does the right thing per platform.
@@ -50,19 +50,19 @@ doctor: ## Check that required toolchain is installed
 deps: ## Install JS dependencies (pnpm)
 	$(PM) install
 
-.PHONY: dev
-dev: ## Run the app in dev mode (hot reload)
-	$(PM) tauri dev
-
 # Dev mode with all hot reload disabled: Vite HMR off (via vite.nohmr.config.ts)
 # and Tauri's Rust file watcher off (--no-watch), so neither frontend nor
 # backend edits auto-reload the window — it keeps its UI state until you quit.
 # The Vite port (and matching Tauri devUrl) come from PORT. Overrides are passed
 # via Tauri's --config merge, leaving tracked config files untouched.
-.PHONY: dev-no-reload
-dev-no-reload: ## Run dev mode with hot reload OFF (PORT=5173 to override)
+.PHONY: dev
+dev: ## Run the app in dev mode, hot reload OFF (PORT=5173 to override)
 	$(PM) tauri dev --no-watch \
 		--config '{"build":{"beforeDevCommand":"$(PM) exec vite --config vite.nohmr.config.ts --port $(PORT) --strictPort","devUrl":"http://localhost:$(PORT)"}}'
+
+.PHONY: dev-hot
+dev-hot: ## Run the app in dev mode with hot reload (HMR)
+	$(PM) tauri dev
 
 # The upstream config enables the auto-updater (createUpdaterArtifacts), which
 # makes `tauri build` require a TAURI_SIGNING_PRIVATE_KEY to sign update
