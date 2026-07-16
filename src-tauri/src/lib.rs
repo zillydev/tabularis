@@ -56,6 +56,7 @@ pub mod json_viewer;
 pub mod keychain_utils;
 #[cfg(test)]
 pub mod keychain_utils_tests;
+pub mod new_window;
 pub mod results_window;
 pub mod sandbox;
 #[cfg(test)]
@@ -116,6 +117,7 @@ pub mod drivers {
 
 use logger::{create_log_buffer, init_logger, SharedLogBuffer};
 use std::sync::atomic::{AtomicBool, Ordering};
+use tauri::menu::{Menu, MenuItem, Submenu};
 use tauri::Manager;
 
 static DEBUG_MODE: AtomicBool = AtomicBool::new(false);
@@ -242,6 +244,26 @@ pub fn run() {
                 let _ = win.set_focus();
             }
         }))
+        // Native app menu: start from Tauri's default (preserves the standard
+        // Edit/Window items that clipboard shortcuts rely on) and insert a
+        // "File → New Window" item with a ⌘N accelerator. As a native menu item
+        // it is dispatched at the application level, so ⌘N opens a window even
+        // when the app is frontmost without a key window on the current Space.
+        .menu(|handle| {
+            let menu = Menu::default(handle)?;
+            let new_window =
+                MenuItem::with_id(handle, "new_window", "New Window", true, Some("CmdOrCtrl+N"))?;
+            let file = Submenu::with_items(handle, "File", true, &[&new_window])?;
+            menu.insert(&file, 1)?;
+            Ok(menu)
+        })
+        .on_menu_event(|app, event| {
+            if event.id().as_ref() == "new_window" {
+                if let Err(e) = new_window::spawn_new_window(app) {
+                    log::error!("Failed to open new window from menu: {}", e);
+                }
+            }
+        })
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
