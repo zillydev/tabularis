@@ -72,9 +72,16 @@ dev-hot: ## Run the app in dev mode with hot reload (HMR)
 # instead, set TAURI_SIGNING_PRIVATE_KEY and run `pnpm tauri build` directly.
 BUILD_CONFIG := {"bundle":{"createUpdaterArtifacts":false}}
 
+# A local install only needs the .app, so build just that bundle: it's faster and
+# skips bundle_dmg.sh, which shells out to hdiutil and fails on transient volume
+# issues. Use `make dmg` when you actually want a shareable disk image.
 .PHONY: build
-build: deps ## Build the production bundle (.app + .dmg on macOS)
-	$(PM) tauri build --config '$(BUILD_CONFIG)'
+build: deps ## Build the app bundle (.app) — what `install` needs
+	$(PM) tauri build --bundles app --config '$(BUILD_CONFIG)'
+
+.PHONY: dmg
+dmg: deps ## Build a distributable .dmg (macOS)
+	$(PM) tauri build --bundles dmg --config '$(BUILD_CONFIG)'
 
 .PHONY: test
 test: ## Run Rust + frontend test suites
