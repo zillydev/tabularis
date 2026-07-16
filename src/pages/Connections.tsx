@@ -610,11 +610,13 @@ export const Connections = () => {
       navigate("/editor");
       return;
     }
-    // Open in another window: focus that window instead of opening a duplicate.
-    if (isConnectionOpenAnywhere(conn.id)) {
-      await openConnectionInNewWindow(conn.id, conn.name);
-      return;
-    }
+    // FORK: independent windows. Upstream focuses the window that already owns a
+    // connection instead of opening it here, which makes a connection exclusive
+    // to one window. This fork intentionally allows the same connection to be
+    // open in several windows at once — each window is its own webview/React
+    // root (isolated UI state) and they share the process-global pool keyed by
+    // connection id (pool_manager), so opening it locally is cheap and safe.
+    // Do not restore the isConnectionOpenAnywhere focus-other-window branch here.
     setConnectingId(conn.id);
     try {
       await connect(conn.id);
