@@ -6,6 +6,7 @@ use crate::ai_activity::{self, AiActivityEvent, EventFilter, SessionSummary};
 use crate::ai_approval::{self, ApprovalDecision, PendingApproval};
 use crate::ai_notebook_export::{self, NotebookExport};
 use crate::config;
+use tauri::Emitter;
 
 /// The user's configured display timezone (IANA name), or `None` to fall back
 /// to the OS local timezone. Read from `config.json` so exports match the UI.
@@ -128,7 +129,8 @@ pub async fn list_pending_approvals() -> Result<Vec<PendingApproval>, String> {
 }
 
 #[tauri::command]
-pub async fn decide_pending_approval(
+pub async fn decide_pending_approval<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     approval_id: String,
     decision: String,
     reason: Option<String>,
@@ -140,6 +142,7 @@ pub async fn decide_pending_approval(
             decision
         ));
     }
+    let resolved_id = approval_id.clone();
     let payload = ApprovalDecision {
         approval_id,
         decided_at: ai_activity::now_iso8601(),
@@ -149,5 +152,18 @@ pub async fn decide_pending_approval(
     };
     tokio::task::spawn_blocking(move || ai_approval::write_decision(&payload))
         .await
-        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())??;
+
+    // The approval modal is mounted in every window, so tell them all it is
+    // resolved — otherwise windows that did not make the decision keep showing
+    // a stale panel (`list_pending_approvals` already filters decided ids, so
+    // a refetch is enough to reconcile).
+    if let Err(e) = app.emit(ai_approval::APPROVAL_RESOLVED_EVENT, &resolved_id) {
+        log::warn!(
+            "Failed to emit {}: {}",
+            ai_approval::APPROVAL_RESOLVED_EVENT,
+            e
+        );
+    }
+    Ok(())
 }

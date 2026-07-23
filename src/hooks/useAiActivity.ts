@@ -11,6 +11,10 @@ import type {
 } from "../types/ai";
 
 const PENDING_APPROVAL_EVENT = "ai://pending_approval";
+/// Emitted once an approval is decided, in any window. The approval modal is
+/// mounted per-window, so every window must reconcile — not just the one that
+/// made the decision.
+const APPROVAL_RESOLVED_EVENT = "ai://approval_resolved";
 
 // ---------------------------------------------------------------------------
 // Events
@@ -184,11 +188,22 @@ export function usePendingApprovals(): UsePendingApprovalsResult {
 
   useEffect(() => {
     refetch();
-    const unlisten = listen<PendingApproval>(PENDING_APPROVAL_EVENT, () => {
+    const unlistenPending = listen<PendingApproval>(PENDING_APPROVAL_EVENT, () => {
+      refetchRef.current();
+    });
+    // A decision made in any window resolves the approval for all of them.
+    // Drop it locally right away so the stale modal closes without waiting on
+    // a round-trip, then reconcile against the backend.
+    const unlistenResolved = listen<string>(APPROVAL_RESOLVED_EVENT, (event) => {
+      const resolvedId = event.payload;
+      if (resolvedId) {
+        setPending((prev) => prev.filter((p) => p.id !== resolvedId));
+      }
       refetchRef.current();
     });
     return () => {
-      unlisten.then((fn) => fn()).catch(() => {});
+      unlistenPending.then((fn) => fn()).catch(() => {});
+      unlistenResolved.then((fn) => fn()).catch(() => {});
     };
   }, [refetch]);
 
@@ -205,8 +220,9 @@ export function usePendingApprovals(): UsePendingApprovalsResult {
         reason,
         editedQuery,
       });
-      // Optimistically drop the approval from the list — the file watcher
-      // will reconcile if anything else changes.
+      // Optimistically drop it here; the backend also emits
+      // APPROVAL_RESOLVED_EVENT, which reconciles this window and every other
+      // one showing the same approval.
       setPending((prev) => prev.filter((p) => p.id !== approvalId));
     },
     [],

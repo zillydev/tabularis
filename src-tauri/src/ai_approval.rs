@@ -132,6 +132,12 @@ pub fn list_pending_in(base: &Path) -> Result<Vec<PendingApproval>, String> {
     Ok(out)
 }
 
+/// Emitted (to every window) once an approval has been decided, so windows
+/// other than the deciding one drop their now-stale approval modal. The
+/// directory watcher cannot cover this: it only reacts to `*.pending.json`
+/// Create/Modify, whereas deciding writes `*.decision.json`.
+pub const APPROVAL_RESOLVED_EVENT: &str = "ai://approval_resolved";
+
 pub fn write_decision_in(base: &Path, decision: &ApprovalDecision) -> Result<(), String> {
     ensure_dir(base)?;
     let path = decision_file(base, &decision.approval_id);
