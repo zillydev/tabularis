@@ -258,6 +258,16 @@
       "safety": "Safety"
     },
     "safety": {
+      "accessTitle": "Access",
+      "accessDefault": "Default access level",
+      "accessDefaultDesc": "Applied to every connection that has no per-connection override below.",
+      "accessOverrides": "Per-connection access",
+      "accessOverridesDesc": "Override the default for specific connections. Read-only blocks writes; Approve writes / Approve all pause for your confirmation; Full access runs everything without asking.",
+      "levelReadOnly": "Read-only",
+      "levelApproveWrites": "Approve writes",
+      "levelApproveAll": "Approve all",
+      "levelFullAccess": "Full access",
+      "levelUseDefault": "Use default",
       "readOnlyTitle": "Read-only mode",
       "readOnlyDefault": "Make all MCP queries read-only",
       "readOnlyDefaultDesc": "Block any non-SELECT statement coming through MCP unless the connection is explicitly allowed below.",

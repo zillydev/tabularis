@@ -8,6 +8,12 @@ import type {
 
 export type { AppLanguage };
 export type CopyFormat = "csv" | "json" | "sql-insert" | "markdown";
+/// Per-connection MCP access policy (consolidates read-only + approval gate).
+export type McpAccessLevel =
+  | "read_only"
+  | "approve_writes"
+  | "approve_all"
+  | "full_access";
 export type AiProvider =
   | "openai"
   | "anthropic"
@@ -116,6 +122,11 @@ export interface Settings {
   aiAuditEnabled?: boolean;
   aiAuditMaxEntries?: number;
   aiSessionGapMinutes?: number;
+  // Consolidated per-connection MCP access policy (supersedes the separate
+  // read-only + approval-mode settings, which remain for backward compat).
+  mcpAccessDefault?: McpAccessLevel;
+  mcpAccessOverrides?: Record<string, McpAccessLevel>;
+  // Legacy — kept so old configs still round-trip; not shown in the UI.
   mcpReadonlyDefault?: boolean;
   mcpReadonlyConnections?: string[];
   mcpApprovalMode?: "off" | "writes_only" | "all";
@@ -251,6 +262,8 @@ export const DEFAULT_SETTINGS: Settings = {
   aiAuditEnabled: true,
   aiAuditMaxEntries: 5000,
   aiSessionGapMinutes: 10,
+  mcpAccessDefault: "approve_writes",
+  mcpAccessOverrides: {},
   mcpReadonlyDefault: false,
   mcpReadonlyConnections: [],
   mcpApprovalMode: "writes_only",

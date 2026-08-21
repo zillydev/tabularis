@@ -7,17 +7,28 @@ import {
   SettingRow,
   SettingSection,
   SettingToggle,
-  SettingButtonGroup,
   SettingNumberInput,
 } from "../../settings/SettingControls";
-import type { McpApprovalMode } from "../../../types/ai";
+import type { McpAccessLevel } from "../../../contexts/SettingsContext";
 
 interface ConnectionItem {
   id: string;
   name: string;
 }
 
-/// Settings block embedded in McpModal: read-only + approval gate controls.
+const LEVELS: { value: McpAccessLevel; labelKey: string }[] = [
+  { value: "read_only", labelKey: "mcp.safety.levelReadOnly" },
+  { value: "approve_writes", labelKey: "mcp.safety.levelApproveWrites" },
+  { value: "approve_all", labelKey: "mcp.safety.levelApproveAll" },
+  { value: "full_access", labelKey: "mcp.safety.levelFullAccess" },
+];
+
+const SELECT_CLASS =
+  "bg-elevated border border-strong rounded px-2 py-1 text-xs text-primary focus:border-blue-500/70 focus:outline-none";
+
+/// Settings block embedded in McpModal: a single per-connection MCP access
+/// policy (consolidates the former read-only + approval-mode controls) plus
+/// the orthogonal approval-UX knobs.
 export function McpSafetySection() {
   const { t } = useTranslation();
   const { settings, updateSetting } = useSettings();
@@ -29,69 +40,77 @@ export function McpSafetySection() {
       .catch(() => setConnections([]));
   }, []);
 
-  const readonlyDefault = settings.mcpReadonlyDefault ?? false;
-  const overrideList = settings.mcpReadonlyConnections ?? [];
-  const approvalMode = (settings.mcpApprovalMode ?? "writes_only") as McpApprovalMode;
+  const accessDefault = settings.mcpAccessDefault ?? "approve_writes";
+  const overrides = settings.mcpAccessOverrides ?? {};
   const approvalTimeout = settings.mcpApprovalTimeoutSeconds ?? 120;
   const preflightExplain = settings.mcpPreflightExplain ?? true;
   const approvalAlwaysOnTop = settings.mcpApprovalAlwaysOnTop ?? true;
   const approvalNotifySound = settings.mcpApprovalNotifySound ?? true;
 
-  const toggleConnection = (id: string) => {
-    const next = overrideList.includes(id)
-      ? overrideList.filter((c) => c !== id)
-      : [...overrideList, id];
-    updateSetting("mcpReadonlyConnections", next);
+  const setOverride = (id: string, value: string) => {
+    const next: Record<string, McpAccessLevel> = { ...overrides };
+    if (value === "") {
+      delete next[id];
+    } else {
+      next[id] = value as McpAccessLevel;
+    }
+    updateSetting("mcpAccessOverrides", next);
   };
 
   return (
     <>
       <SettingSection
-        title={t("mcp.safety.readOnlyTitle")}
+        title={t("mcp.safety.accessTitle")}
         icon={<Lock size={14} className="text-yellow-400" />}
       >
         <SettingRow
-          label={t("mcp.safety.readOnlyDefault")}
-          description={t("mcp.safety.readOnlyDefaultDesc")}
+          label={t("mcp.safety.accessDefault")}
+          description={t("mcp.safety.accessDefaultDesc")}
         >
-          <SettingToggle
-            checked={readonlyDefault}
-            onChange={(v) => updateSetting("mcpReadonlyDefault", v)}
-          />
+          <select
+            className={SELECT_CLASS}
+            value={accessDefault}
+            onChange={(e) =>
+              updateSetting("mcpAccessDefault", e.target.value as McpAccessLevel)
+            }
+          >
+            {LEVELS.map((l) => (
+              <option key={l.value} value={l.value}>
+                {t(l.labelKey)}
+              </option>
+            ))}
+          </select>
         </SettingRow>
 
         {connections.length > 0 && (
           <SettingRow
-            label={
-              readonlyDefault
-                ? t("mcp.safety.allowList")
-                : t("mcp.safety.readOnlyList")
-            }
-            description={
-              readonlyDefault
-                ? t("mcp.safety.allowListDesc")
-                : t("mcp.safety.readOnlyListDesc")
-            }
+            label={t("mcp.safety.accessOverrides")}
+            description={t("mcp.safety.accessOverridesDesc")}
             vertical
           >
             <div className="space-y-1.5 max-h-48 overflow-auto pr-2">
-              {connections.map((c) => {
-                const checked = overrideList.includes(c.id);
-                return (
-                  <label
-                    key={c.id}
-                    className="flex items-center gap-2 text-sm text-secondary cursor-pointer hover:text-primary"
+              {connections.map((c) => (
+                <div
+                  key={c.id}
+                  className="flex items-center justify-between gap-2 text-sm"
+                >
+                  <span className="font-mono text-xs text-secondary truncate">
+                    {c.name}
+                  </span>
+                  <select
+                    className={SELECT_CLASS}
+                    value={overrides[c.id] ?? ""}
+                    onChange={(e) => setOverride(c.id, e.target.value)}
                   >
-                    <input
-                      type="checkbox"
-                      checked={checked}
-                      onChange={() => toggleConnection(c.id)}
-                      className="accent-blue-500"
-                    />
-                    <span className="font-mono text-xs">{c.name}</span>
-                  </label>
-                );
-              })}
+                    <option value="">{t("mcp.safety.levelUseDefault")}</option>
+                    {LEVELS.map((l) => (
+                      <option key={l.value} value={l.value}>
+                        {t(l.labelKey)}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              ))}
             </div>
           </SettingRow>
         )}
@@ -101,21 +120,6 @@ export function McpSafetySection() {
         title={t("mcp.safety.approvalTitle")}
         icon={<ShieldCheck size={14} className="text-purple-400" />}
       >
-        <SettingRow
-          label={t("mcp.safety.approvalMode")}
-          description={t("mcp.safety.approvalModeDesc")}
-        >
-          <SettingButtonGroup<McpApprovalMode>
-            value={approvalMode}
-            onChange={(v) => updateSetting("mcpApprovalMode", v)}
-            options={[
-              { value: "off", label: t("mcp.safety.modeOff") },
-              { value: "writes_only", label: t("mcp.safety.modeWritesOnly") },
-              { value: "all", label: t("mcp.safety.modeAll") },
-            ]}
-          />
-        </SettingRow>
-
         <SettingRow
           label={t("mcp.safety.approvalTimeout")}
           description={t("mcp.safety.approvalTimeoutDesc")}

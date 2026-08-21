@@ -3,8 +3,8 @@ use crate::ai_approval::{self, PendingApproval, PollOutcome};
 use crate::commands;
 use crate::config::{
     self, AppConfig, DEFAULT_AI_AUDIT_ENABLED, DEFAULT_AI_AUDIT_MAX_ENTRIES,
-    DEFAULT_AI_SESSION_GAP_MINUTES, DEFAULT_MCP_APPROVAL_MODE,
-    DEFAULT_MCP_APPROVAL_TIMEOUT_SECONDS, DEFAULT_MCP_PREFLIGHT_EXPLAIN,
+    DEFAULT_AI_SESSION_GAP_MINUTES, DEFAULT_MCP_APPROVAL_TIMEOUT_SECONDS,
+    DEFAULT_MCP_PREFLIGHT_EXPLAIN,
 };
 use crate::credential_cache;
 use crate::drivers::driver_trait::{DatabaseDriver, SqlDialect};
@@ -1015,10 +1015,13 @@ async fn tool_run_query(
     let (conn, db_params, driver) = resolve_db_driver(conn_id).await?;
     audit.connection_name = Some(conn.name.clone());
 
-    // Read-only enforcement (fail-closed: unknown counts as write).
-    if config::is_connection_readonly(config, &conn.id) && kind != "select" {
+    // Resolve the connection's MCP access level (consolidated read-only +
+    // approval gate). Read-only enforcement is fail-closed: unknown query
+    // kinds count as writes.
+    let access = config::connection_access_level(config, &conn.id);
+    if access == config::McpAccessLevel::ReadOnly && kind != "select" {
         audit.status = "blocked_readonly".to_string();
-        let msg = "Query blocked by Tabularis read-only mode. Enable writes for this connection in Settings → MCP → Read-only mode.".to_string();
+        let msg = "Query blocked by Tabularis read-only access. Change this connection's MCP access in Settings → MCP → Access.".to_string();
         audit.error = Some(msg.clone());
         return Err(JsonRpcError {
             code: -32000,
@@ -1027,16 +1030,11 @@ async fn tool_run_query(
         });
     }
 
-    // Approval gate
-    let approval_mode = config
-        .mcp_approval_mode
-        .clone()
-        .unwrap_or_else(|| DEFAULT_MCP_APPROVAL_MODE.to_string());
-    let needs_approval = match approval_mode.as_str() {
-        "off" => false,
-        "all" => true,
-        // writes_only — anything that isn't a clean select.
-        _ => kind != "select",
+    // Approval gate, derived from the access level.
+    let needs_approval = match access {
+        config::McpAccessLevel::FullAccess | config::McpAccessLevel::ReadOnly => false,
+        config::McpAccessLevel::ApproveAll => true,
+        config::McpAccessLevel::ApproveWrites => kind != "select",
     };
 
     let mut effective_query: String = query.to_string();
@@ -1125,11 +1123,11 @@ async fn tool_run_query(
                         audit.query = Some(effective_query.clone());
                         audit.query_kind = Some(new_kind.to_string());
 
-                        if config::is_connection_readonly(config, &conn.id)
+                        if access == config::McpAccessLevel::ReadOnly
                             && new_kind != "select"
                         {
                             audit.status = "blocked_readonly".to_string();
-                            let msg = "Edited query blocked by Tabularis read-only mode. Enable writes for this connection in Settings → MCP → Read-only mode.".to_string();
+                            let msg = "Edited query blocked by Tabularis read-only access. Change this connection's MCP access in Settings → MCP → Access.".to_string();
                             audit.error = Some(msg.clone());
                             return Err(JsonRpcError {
                                 code: -32000,

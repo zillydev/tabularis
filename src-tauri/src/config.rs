@@ -172,6 +172,16 @@ pub struct AppConfig {
     /// WebDAV username; the password lives in the OS keychain.
     pub backup_webdav_username: Option<String>,
 
+    // ----- MCP Access level (consolidates read-only + approval) -----
+    /// Default MCP access level for connections without an override. One of
+    /// `"read_only"` | `"approve_writes"` | `"approve_all"` | `"full_access"`.
+    /// Default: `"approve_writes"`. When absent, the legacy `mcp_readonly_*` +
+    /// `mcp_approval_mode` fields are used instead (see `connection_access_level`).
+    pub mcp_access_default: Option<String>,
+    /// Per-connection access-level overrides, keyed by connection id. A value
+    /// here wins over `mcp_access_default` for that connection.
+    pub mcp_access_overrides: Option<std::collections::HashMap<String, String>>,
+
     // ----- Session restore -----
     /// Reconnect to the last active connection on startup. Default: true.
     pub auto_connect_last_connection: Option<bool>,
@@ -272,6 +282,14 @@ pub const DEFAULT_AI_AUDIT_MAX_ENTRIES: u32 = 5000;
 pub const DEFAULT_AI_SESSION_GAP_MINUTES: u32 = 10;
 pub const DEFAULT_MCP_READONLY_DEFAULT: bool = false;
 pub const DEFAULT_MCP_APPROVAL_MODE: &str = "writes_only";
+
+// MCP access levels (consolidated read-only + approval gate).
+pub const MCP_ACCESS_READ_ONLY: &str = "read_only";
+pub const MCP_ACCESS_APPROVE_WRITES: &str = "approve_writes";
+pub const MCP_ACCESS_APPROVE_ALL: &str = "approve_all";
+pub const MCP_ACCESS_FULL: &str = "full_access";
+/// Preserves the historical default (writes require approval, reads run freely).
+pub const DEFAULT_MCP_ACCESS_LEVEL: &str = MCP_ACCESS_APPROVE_WRITES;
 pub const DEFAULT_MCP_APPROVAL_TIMEOUT_SECONDS: u32 = 120;
 pub const DEFAULT_MCP_PREFLIGHT_EXPLAIN: bool = true;
 pub const DEFAULT_MCP_APPROVAL_ALWAYS_ON_TOP: bool = true;
@@ -291,6 +309,127 @@ pub fn load_config_from_disk() -> AppConfig {
         .ok()
         .and_then(|s| serde_json::from_str::<AppConfig>(&s).ok())
         .unwrap_or_default()
+}
+
+/// Resolved MCP access level for one connection. Consolidates the old
+/// read-only mode and approval gate into a single escalating policy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum McpAccessLevel {
+    /// SELECT only; any write is blocked outright (no approval possible).
+    ReadOnly,
+    /// Reads run freely; writes require approval.
+    ApproveWrites,
+    /// Every query requires approval.
+    ApproveAll,
+    /// Everything runs without approval.
+    FullAccess,
+}
+
+impl McpAccessLevel {
+    /// Parse a stored level string, falling back to the default for anything
+    /// unrecognized so a bad value never silently disables safety.
+    pub fn from_level_str(s: &str) -> Self {
+        match s {
+            MCP_ACCESS_READ_ONLY => Self::ReadOnly,
+            MCP_ACCESS_APPROVE_ALL => Self::ApproveAll,
+            MCP_ACCESS_FULL => Self::FullAccess,
+            // MCP_ACCESS_APPROVE_WRITES and anything unknown.
+            _ => Self::ApproveWrites,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ReadOnly => MCP_ACCESS_READ_ONLY,
+            Self::ApproveWrites => MCP_ACCESS_APPROVE_WRITES,
+            Self::ApproveAll => MCP_ACCESS_APPROVE_ALL,
+            Self::FullAccess => MCP_ACCESS_FULL,
+        }
+    }
+}
+
+/// Resolve the effective MCP access level for a connection.
+///
+/// Prefers the consolidated `mcp_access_default` + `mcp_access_overrides`
+/// model. When those are unset (a config written before consolidation), it
+/// derives the level from the legacy `mcp_readonly_*` + `mcp_approval_mode`
+/// fields so existing users keep their exact behavior until the new settings
+/// UI writes the consolidated fields.
+pub fn connection_access_level(config: &AppConfig, connection_id: &str) -> McpAccessLevel {
+    if let Some(default) = config.mcp_access_default.as_deref() {
+        if let Some(level) = config
+            .mcp_access_overrides
+            .as_ref()
+            .and_then(|m| m.get(connection_id))
+        {
+            return McpAccessLevel::from_level_str(level);
+        }
+        return McpAccessLevel::from_level_str(default);
+    }
+    legacy_access_level(config, connection_id)
+}
+
+/// Map the pre-consolidation read-only + approval-mode settings onto a single
+/// access level. Read-only wins over the approval mode for writes; the one
+/// combination it cannot represent — read-only *and* approve-reads — collapses
+/// to `ReadOnly` (writes were already blocked, so only the rare read-approval
+/// is dropped).
+fn legacy_access_level(config: &AppConfig, connection_id: &str) -> McpAccessLevel {
+    if is_connection_readonly(config, connection_id) {
+        return McpAccessLevel::ReadOnly;
+    }
+    match config
+        .mcp_approval_mode
+        .as_deref()
+        .unwrap_or(DEFAULT_MCP_APPROVAL_MODE)
+    {
+        "off" => McpAccessLevel::FullAccess,
+        "all" => McpAccessLevel::ApproveAll,
+        // "writes_only" and anything unknown.
+        _ => McpAccessLevel::ApproveWrites,
+    }
+}
+
+/// Fill in the consolidated `mcp_access_*` fields from the legacy settings when
+/// they are absent, so the settings UI always sees a populated model. Purely
+/// in-memory (not persisted here); a persist happens when the user next saves.
+pub fn normalize_mcp_access(config: &mut AppConfig) {
+    if config.mcp_access_default.is_some() {
+        return;
+    }
+    let ro_default = config
+        .mcp_readonly_default
+        .unwrap_or(DEFAULT_MCP_READONLY_DEFAULT);
+    let approval_level = match config
+        .mcp_approval_mode
+        .as_deref()
+        .unwrap_or(DEFAULT_MCP_APPROVAL_MODE)
+    {
+        "off" => MCP_ACCESS_FULL,
+        "all" => MCP_ACCESS_APPROVE_ALL,
+        _ => MCP_ACCESS_APPROVE_WRITES,
+    };
+    let default_level = if ro_default {
+        MCP_ACCESS_READ_ONLY
+    } else {
+        approval_level
+    };
+    // Listed connections are flipped relative to the read-only default.
+    let listed_level = if ro_default {
+        approval_level
+    } else {
+        MCP_ACCESS_READ_ONLY
+    };
+    let mut overrides = std::collections::HashMap::new();
+    if listed_level != default_level {
+        if let Some(list) = &config.mcp_readonly_connections {
+            for id in list {
+                overrides.insert(id.clone(), listed_level.to_string());
+            }
+        }
+    }
+    config.mcp_access_default = Some(default_level.to_string());
+    config.mcp_access_overrides = Some(overrides);
 }
 
 /// True when `connection_id` should be treated as read-only by MCP, taking
@@ -334,7 +473,11 @@ pub fn load_config_internal<R: tauri::Runtime>(app: &AppHandle<R>) -> AppConfig 
 
 #[tauri::command]
 pub fn get_config(app: AppHandle) -> AppConfig {
-    load_config_internal(&app)
+    let mut config = load_config_internal(&app);
+    // Present the consolidated access model to the UI even for configs written
+    // before consolidation (derived from the legacy read-only + approval fields).
+    normalize_mcp_access(&mut config);
+    config
 }
 
 #[tauri::command]
@@ -558,6 +701,12 @@ pub fn save_config(app: AppHandle, config: AppConfig) -> Result<(), String> {
         }
         if config.backup_webdav_username.is_some() {
             existing_config.backup_webdav_username = config.backup_webdav_username;
+        }
+        if config.mcp_access_default.is_some() {
+            existing_config.mcp_access_default = config.mcp_access_default;
+        }
+        if config.mcp_access_overrides.is_some() {
+            existing_config.mcp_access_overrides = config.mcp_access_overrides;
         }
         if config.auto_connect_last_connection.is_some() {
             existing_config.auto_connect_last_connection = config.auto_connect_last_connection;
@@ -1270,6 +1419,80 @@ mod tests {
         config.mcp_readonly_connections = Some(vec!["c1".into()]);
         assert!(!is_connection_readonly(&config, "c1"));
         assert!(is_connection_readonly(&config, "c2"));
+    }
+
+    // ----- Consolidated MCP access level -----
+
+    #[test]
+    fn access_level_uses_new_default_and_overrides() {
+        let mut config = AppConfig::default();
+        config.mcp_access_default = Some(MCP_ACCESS_APPROVE_ALL.into());
+        let mut overrides = std::collections::HashMap::new();
+        overrides.insert("c1".to_string(), MCP_ACCESS_READ_ONLY.to_string());
+        overrides.insert("c2".to_string(), MCP_ACCESS_FULL.to_string());
+        config.mcp_access_overrides = Some(overrides);
+
+        assert_eq!(connection_access_level(&config, "c1"), McpAccessLevel::ReadOnly);
+        assert_eq!(connection_access_level(&config, "c2"), McpAccessLevel::FullAccess);
+        // no override -> default
+        assert_eq!(connection_access_level(&config, "c3"), McpAccessLevel::ApproveAll);
+    }
+
+    #[test]
+    fn access_level_unknown_string_falls_back_to_approve_writes() {
+        let mut config = AppConfig::default();
+        config.mcp_access_default = Some("bogus".into());
+        assert_eq!(connection_access_level(&config, "c1"), McpAccessLevel::ApproveWrites);
+    }
+
+    #[test]
+    fn access_level_default_config_is_approve_writes() {
+        // A fresh config (no new fields, no legacy fields) preserves the old
+        // default: writes require approval.
+        let config = AppConfig::default();
+        assert_eq!(connection_access_level(&config, "c1"), McpAccessLevel::ApproveWrites);
+    }
+
+    #[test]
+    fn access_level_legacy_fallback_readonly_wins() {
+        // Legacy: connection listed read-only + approval mode "all".
+        let mut config = AppConfig::default();
+        config.mcp_approval_mode = Some("all".into());
+        config.mcp_readonly_default = Some(false);
+        config.mcp_readonly_connections = Some(vec!["c1".into()]);
+        assert_eq!(connection_access_level(&config, "c1"), McpAccessLevel::ReadOnly);
+        // c2 not read-only -> approval mode "all" maps to ApproveAll.
+        assert_eq!(connection_access_level(&config, "c2"), McpAccessLevel::ApproveAll);
+    }
+
+    #[test]
+    fn access_level_legacy_approval_off_is_full_access() {
+        let mut config = AppConfig::default();
+        config.mcp_approval_mode = Some("off".into());
+        assert_eq!(connection_access_level(&config, "c1"), McpAccessLevel::FullAccess);
+    }
+
+    #[test]
+    fn normalize_derives_new_fields_from_legacy() {
+        let mut config = AppConfig::default();
+        config.mcp_approval_mode = Some("all".into());
+        config.mcp_readonly_default = Some(false);
+        config.mcp_readonly_connections = Some(vec!["ro1".into()]);
+        normalize_mcp_access(&mut config);
+
+        assert_eq!(config.mcp_access_default.as_deref(), Some(MCP_ACCESS_APPROVE_ALL));
+        let overrides = config.mcp_access_overrides.unwrap();
+        assert_eq!(overrides.get("ro1").map(String::as_str), Some(MCP_ACCESS_READ_ONLY));
+    }
+
+    #[test]
+    fn normalize_is_noop_when_new_fields_present() {
+        let mut config = AppConfig::default();
+        config.mcp_access_default = Some(MCP_ACCESS_FULL.into());
+        // Legacy fields that would otherwise override the derivation.
+        config.mcp_approval_mode = Some("all".into());
+        normalize_mcp_access(&mut config);
+        assert_eq!(config.mcp_access_default.as_deref(), Some(MCP_ACCESS_FULL));
     }
 
     #[test]
