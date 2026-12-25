@@ -77,6 +77,11 @@ dev-hot: | $(WEB_DIST) ## Run the app in dev mode with hot reload (HMR)
 # instead, set TAURI_SIGNING_PRIVATE_KEY and run `pnpm tauri build` directly.
 BUILD_CONFIG := {"bundle":{"createUpdaterArtifacts":false}}
 
+# Compiled in, these turn off the updater, which would replace this build with
+# upstream's official release.
+build dmg: export PACKAGE_MANAGER_SRC := fork
+build dmg: export PACKAGE_MANAGER_NAME := make install
+
 # A local install only needs the .app, so build just that bundle: it's faster and
 # skips bundle_dmg.sh, which shells out to hdiutil and fails on transient volume
 # issues. Use `make dmg` when you actually want a shareable disk image.
