@@ -1,5 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
+use super::bit_values::typed_bit_number;
+use super::helpers::{is_raw_sql_function, is_wkt_geometry};
 use super::{fetch_all_rows, mysql_row_str, mysql_row_str_opt, TextProto};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -20,9 +22,32 @@ pub(super) struct WhereColumnTypes {
     pub float_columns: HashSet<String>,
     pub decimal_columns: HashMap<String, DecimalPrecision>,
     pub text_columns: HashSet<String>,
+    /// Read only when a key value is all digits.
+    pub integer_columns: HashSet<String>,
     /// Lowercased, as MySQL column names ignore case. Read only when the
     /// caller asks for them (see `bit_values`).
     pub bit_columns: HashSet<String>,
+    /// Lowercased, and read only when the caller asks for them.
+    pub spatial_columns: HashSet<String>,
+}
+
+/// Which column types the values about to be written depend on.
+#[derive(Clone, Copy, Default)]
+pub(super) struct WrittenTypes {
+    bit: bool,
+    spatial: bool,
+}
+
+impl WrittenTypes {
+    pub fn of<'a>(values: impl Iterator<Item = &'a serde_json::Value>) -> Self {
+        values.fold(Self::default(), |needed, value| {
+            let text = value.as_str().unwrap_or_default();
+            Self {
+                bit: needed.bit || typed_bit_number(value).is_some(),
+                spatial: needed.spatial || is_raw_sql_function(text) || is_wkt_geometry(text),
+            }
+        })
+    }
 }
 
 pub(super) fn parse_decimal_precision(
@@ -61,13 +86,32 @@ const TEXT_DATA_TYPES: &[&str] = &[
     "set",
 ];
 
+const SPATIAL_DATA_TYPES: &[&str] = &[
+    "geometry",
+    "point",
+    "linestring",
+    "polygon",
+    "multipoint",
+    "multilinestring",
+    "multipolygon",
+    "geomcollection",
+    "geometrycollection",
+];
+
+const INTEGER_DATA_TYPES: &[&str] = &["tinyint", "smallint", "mediumint", "int", "bigint"];
+
+pub(super) fn looks_like_integer(s: &str) -> bool {
+    let digits = s.strip_prefix('-').unwrap_or(s);
+    !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
+}
+
 pub(super) async fn get_where_column_types(
     pool: &sqlx::MySqlPool,
     text: TextProto,
     table: &str,
     pk_map: &HashMap<String, serde_json::Value>,
     expected_values: Option<&HashMap<String, serde_json::Value>>,
-    needs_bit: bool,
+    written: WrittenTypes,
 ) -> Result<WhereColumnTypes, String> {
     let needs_float = pk_map
         .values()
@@ -91,7 +135,16 @@ pub(super) async fn get_where_column_types(
                 )
         })
     });
-    if !needs_float && !needs_decimal && !needs_text && !needs_bit {
+    let needs_integer = pk_map
+        .values()
+        .any(|v| v.as_str().is_some_and(looks_like_integer));
+    if !needs_float
+        && !needs_decimal
+        && !needs_text
+        && !needs_integer
+        && !written.bit
+        && !written.spatial
+    {
         return Ok(WhereColumnTypes::default());
     }
     let mut data_types: Vec<String> = Vec::new();
@@ -105,8 +158,14 @@ pub(super) async fn get_where_column_types(
     if needs_text {
         data_types.extend(TEXT_DATA_TYPES.iter().map(|ty| format!("'{ty}'")));
     }
-    if needs_bit {
+    if written.bit {
         data_types.push("'bit'".to_string());
+    }
+    if needs_integer {
+        data_types.extend(INTEGER_DATA_TYPES.iter().map(|ty| format!("'{ty}'")));
+    }
+    if written.spatial {
+        data_types.extend(SPATIAL_DATA_TYPES.iter().map(|ty| format!("'{ty}'")));
     }
     let prec_expr = if needs_decimal {
         "CAST(numeric_precision AS CHAR), CAST(numeric_scale AS CHAR)"
@@ -136,8 +195,12 @@ pub(super) async fn get_where_column_types(
             );
         } else if TEXT_DATA_TYPES.contains(&data_type.as_str()) {
             result.text_columns.insert(col_name);
+        } else if INTEGER_DATA_TYPES.contains(&data_type.as_str()) {
+            result.integer_columns.insert(col_name);
         } else if data_type == "bit" {
             result.bit_columns.insert(col_name.to_lowercase());
+        } else if SPATIAL_DATA_TYPES.contains(&data_type.as_str()) {
+            result.spatial_columns.insert(col_name.to_lowercase());
         }
     }
     Ok(result)

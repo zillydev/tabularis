@@ -89,6 +89,120 @@ async fn rows(params: &ConnectionParams, sql: &str) -> Vec<Vec<Value>> {
         .rows
 }
 
+/// MySQL compares text with a number as doubles, which hold 53 bits.
+#[tokio::test]
+#[ignore = "requires a disposable MySQL/MariaDB server"]
+async fn a_long_number_as_key_hits_its_own_row() {
+    let schema = "CREATE TABLE messages (id VARCHAR(30) PRIMARY KEY, body TEXT); \
+         INSERT INTO messages VALUES ('1234567890123456789', 'a'), ('1234567890123456790', 'b'), \
+         ('01234567890123456790', 'c'); \
+         CREATE TABLE counters (id BIGINT UNSIGNED PRIMARY KEY, body TEXT); \
+         INSERT INTO counters VALUES (18446744073709551614, 'a'), (18446744073709551615, 'b'), \
+         (9223372036854775806, 'c'), (9223372036854775807, 'd'); \
+         CREATE TABLE tokens (id VARBINARY(36) PRIMARY KEY); \
+         INSERT INTO tokens VALUES ('1234567890123456789')";
+    with_database(schema, |params| async move {
+        // The row it is for is gone; its neighbour must not take its place.
+        let gone = row(&[("id", json!("1234567890123456790"))]);
+        assert_eq!(mysql::delete_record(&params, "tokens", &gone).await, Ok(0));
+
+        let key = row(&[("id", json!("1234567890123456790"))]);
+        let updated =
+            mysql::update_record(&params, "messages", &key, "body", json!("new"), 1024).await;
+        assert_eq!(updated, Ok(1));
+        let all = "SELECT id, body FROM messages ORDER BY body";
+        assert_eq!(
+            rows(&params, all).await,
+            [
+                ["1234567890123456789", "a"],
+                ["01234567890123456790", "c"],
+                ["1234567890123456790", "new"]
+            ]
+        );
+        assert_eq!(
+            mysql::delete_record(&params, "messages", &key).await,
+            Ok(1)
+        );
+        assert_eq!(rows(&params, all).await.len(), 2);
+
+        for (id, left) in [("18446744073709551615", "acd"), ("9223372036854775806", "ad")] {
+            let key = row(&[("id", json!(id))]);
+            assert_eq!(
+                mysql::delete_record(&params, "counters", &key).await,
+                Ok(1)
+            );
+            let bodies = rows(&params, "SELECT body FROM counters ORDER BY body").await;
+            let bodies: String = bodies.iter().map(|row| row[0].as_str().unwrap()).collect();
+            assert_eq!(bodies, left);
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable MySQL/MariaDB server"]
+async fn typed_text_is_stored_as_typed() {
+    let schema = "CREATE TABLE notes (id INT PRIMARY KEY, body TEXT, place POINT, big BIGINT); \
+         INSERT INTO notes (id, body) VALUES (1, 'a'), (2, 'b'), (3, 'c')";
+    with_database(schema, |params| async move {
+        let key = row(&[("id", json!(1))]);
+        for text in [
+            "ST_AsText(POINT(1,2)) -- note",
+            "ST_AsText(POINT(1,2))",
+            "POINT(1 2)",
+            "012345678901234567",
+        ] {
+            let updated =
+                mysql::update_record(&params, "notes", &key, "body", json!(text), 1024).await;
+            assert_eq!(updated, Ok(1), "{text}");
+            assert_eq!(
+                rows(&params, "SELECT body FROM notes ORDER BY id").await,
+                [[text], ["b"], ["c"]]
+            );
+            let copy = row(&[("id", json!(4)), ("body", json!(text))]);
+            assert_eq!(
+                mysql::insert_record(&params, "notes", copy, 1024).await,
+                Ok(1)
+            );
+            assert_eq!(
+                rows(&params, "SELECT body FROM notes WHERE id = 4").await,
+                [[text]]
+            );
+            mysql::delete_record(&params, "notes", &row(&[("id", json!(4))]))
+                .await
+                .unwrap();
+        }
+
+        for point in ["POINT(1 2)", "ST_GeomFromText('POINT(1 2)')"] {
+            let updated =
+                mysql::update_record(&params, "notes", &key, "place", json!(point), 1024).await;
+            assert_eq!(updated, Ok(1), "{point}");
+            let copy = row(&[
+                ("id", json!(5)),
+                ("body", json!("x")),
+                ("place", json!(point)),
+            ]);
+            mysql::insert_record(&params, "notes", copy, 1024)
+                .await
+                .unwrap();
+            let place = "SELECT ST_AsText(place) FROM notes WHERE id IN (1, 5)";
+            assert_eq!(rows(&params, place).await, [["POINT(1 2)"], ["POINT(1 2)"]]);
+            mysql::delete_record(&params, "notes", &row(&[("id", json!(5))]))
+                .await
+                .unwrap();
+        }
+        let big = json!("9007199254740993");
+        mysql::update_record(&params, "notes", &key, "big", big.clone(), 1024)
+            .await
+            .unwrap();
+        assert_eq!(
+            rows(&params, "SELECT big FROM notes WHERE id = 1").await,
+            [[big]]
+        );
+    })
+    .await;
+}
+
 #[tokio::test]
 #[ignore = "requires a disposable MySQL/MariaDB server"]
 async fn rows_that_only_look_alike_are_refused() {

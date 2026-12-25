@@ -89,6 +89,30 @@ async fn rows_a_comparison_would_blur_are_refused() {
     }
 }
 
+#[tokio::test]
+async fn digits_in_a_text_column_keep_their_leading_zero() {
+    let (params, _file) = database(
+        "CREATE TABLE t (code TEXT PRIMARY KEY, n INTEGER); INSERT INTO t VALUES ('a', 1)",
+    )
+    .await;
+    let code = "012345678901234567";
+    let key = row("code", json!("a"));
+    assert_eq!(
+        update_record(&params, "t", &key, "code", json!(code), 9).await,
+        Ok(1)
+    );
+    assert_eq!(rows(&params, "SELECT code FROM t").await, [[json!(code)]]);
+
+    let id = "9007199254740993";
+    let key = row("code", json!(code));
+    assert_eq!(
+        update_record(&params, "t", &key, "n", json!(id), 9).await,
+        Ok(1)
+    );
+    let stored = rows(&params, "SELECT n, typeof(n) FROM t").await;
+    assert_eq!(stored, [[json!(id), json!("integer")]]);
+}
+
 /// The grid sends its deletes at the same time, more than the pool has
 /// connections.
 #[tokio::test]

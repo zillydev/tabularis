@@ -33,7 +33,7 @@ use crate::models::{
     TableColumn, TableInfo, TriggerInfo, ViewInfo,
 };
 use crate::pool_manager::get_mysql_pool;
-use bit_values::{bit_number_for_column, bit_numbers_for_columns, typed_bit_number};
+use bit_values::bit_number_for_column;
 pub use explain::explain_query;
 use extract::extract_value;
 use helpers::{
@@ -44,7 +44,7 @@ use helpers::{
     mysql_string_literal, mysql_supports_srs_lookup, qualified_name,
     sql_mode_has_no_backslash_escapes, SpatialSrsLookup,
 };
-use row_identity::get_where_column_types;
+use row_identity::{get_where_column_types, looks_like_integer, WrittenTypes};
 use sqlx::{Column, Row};
 use stmt_classify::{
     extract_transactional_target_table, is_single_statement, is_text_protocol_stmt,
@@ -288,6 +288,20 @@ async fn exec_stmt(
     }
 }
 
+fn push_text_value(qb: &mut sqlx::QueryBuilder<'_, sqlx::MySql>, value: &str, text: TextProto) {
+    if text.enabled {
+        qb.push(mysql_string_literal(value, text.no_backslash_escapes));
+    } else {
+        qb.push_bind(value.to_string());
+    }
+}
+
+/// A BIGINT UNSIGNED above `i64::MAX`, which reaches the UI as text.
+fn parse_large_unsigned_string(s: &str) -> Option<u64> {
+    let n: u64 = s.parse().ok()?;
+    (i64::try_from(n).is_err() && n.to_string() == s).then_some(n)
+}
+
 /// Appends a primary-key comparison value to a `QueryBuilder`, choosing between
 /// the prepared-statement (`push_bind`) and text (`push` an inlined literal)
 /// protocols based on `text`. Centralises the value rendering shared by
@@ -326,10 +340,14 @@ fn push_pk_value(
                 } else {
                     qb.push_bind(n);
                 }
-            } else if text.enabled {
-                qb.push(mysql_string_literal(s, text.no_backslash_escapes));
+            } else if let Some(n) = parse_large_unsigned_string(s) {
+                if text.enabled {
+                    qb.push(n.to_string());
+                } else {
+                    qb.push_bind(n);
+                }
             } else {
-                qb.push_bind(s.clone());
+                push_text_value(qb, s, text);
             }
         }
         serde_json::Value::Bool(b) => {
@@ -992,7 +1010,8 @@ async fn mysql_fetch_one_with_pk(
 ) -> Result<sqlx::mysql::MySqlRow, String> {
     let pool = get_mysql_pool(params).await?;
     let text = resolve_text_proto(&pool, params).await?;
-    let col_types = get_where_column_types(&pool, text, table, pk_map, None, false).await?;
+    let col_types =
+        get_where_column_types(&pool, text, table, pk_map, None, Default::default()).await?;
     let pairs = build_mysql_pk_where(pk_map, &col_types.float_columns)?;
     let mut qb3 = sqlx::QueryBuilder::<sqlx::MySql>::new(format!("{} WHERE ", select_from));
     push_pk_conditions(&mut qb3, &pairs, text, &col_types)?;
@@ -1019,7 +1038,8 @@ async fn mysql_execute_with_pk(
 ) -> Result<u64, String> {
     let pool = get_mysql_pool(params).await?;
     let text = resolve_text_proto(&pool, params).await?;
-    let col_types = get_where_column_types(&pool, text, table, pk_map, None, false).await?;
+    let col_types =
+        get_where_column_types(&pool, text, table, pk_map, None, Default::default()).await?;
     let pairs = build_mysql_pk_where(pk_map, &col_types.float_columns)?;
     let qb = sqlx::QueryBuilder::<sqlx::MySql>::new(prefix);
     single_row::execute_on_one_row(params, &pool, text, table, qb, |qb| {
@@ -1037,6 +1057,17 @@ fn push_pk_conditions(
     for (index, (col, val)) in pairs.iter().enumerate() {
         if index > 0 {
             qb.push(" AND ");
+        }
+        // Digits are a number only in a number column: MySQL compares text with
+        // a number as doubles, so neighbouring long ids would be equal.
+        let is_number =
+            col_types.integer_columns.contains(col) || col_types.decimal_columns.contains_key(col);
+        if let Some(digits) = val.as_str().filter(|s| looks_like_integer(s)) {
+            if !is_number {
+                qb.push(format!("`{}` = ", escape_identifier(col)));
+                push_text_value(qb, digits, text);
+                continue;
+            }
         }
         push_pk_condition(
             qb,
@@ -1068,6 +1099,7 @@ fn push_mysql_update_value(
     new_val: &serde_json::Value,
     text: TextProto,
     max_blob_size: u64,
+    is_spatial: bool,
 ) -> Result<(), String> {
     match new_val {
         serde_json::Value::Number(n) => {
@@ -1098,9 +1130,9 @@ fn push_mysql_update_value(
                 } else {
                     qb.push_bind(bytes);
                 }
-            } else if is_raw_sql_function(s) {
+            } else if is_spatial && is_raw_sql_function(s) {
                 qb.push(s);
-            } else if is_wkt_geometry(s) {
+            } else if is_spatial && is_wkt_geometry(s) {
                 qb.push("ST_GeomFromText(");
                 if text.enabled {
                     qb.push(mysql_string_literal(s, text.no_backslash_escapes));
@@ -1182,17 +1214,11 @@ pub async fn update_record_with_expected(
     // Behind a prepared-statement-less bastion every value is inlined as an
     // escaped literal instead of bound (see `force_text_protocol`).
     let text = resolve_text_proto(&pool, params).await?;
-    let writes_bit_number = typed_bit_number(&new_val).is_some();
-    let col_types = get_where_column_types(
-        &pool,
-        text,
-        table,
-        pk_map,
-        expected_values,
-        writes_bit_number,
-    )
-    .await?;
+    let written = WrittenTypes::of(std::iter::once(&new_val));
+    let col_types =
+        get_where_column_types(&pool, text, table, pk_map, expected_values, written).await?;
     let new_val = bit_number_for_column(&col_types.bit_columns, col_name, new_val);
+    let is_spatial = col_types.spatial_columns.contains(&col_name.to_lowercase());
     let pk_pairs = build_mysql_pk_where(pk_map, &col_types.float_columns)?;
     let expected_pairs = expected_values
         .map(|expected| {
@@ -1211,7 +1237,7 @@ pub async fn update_record_with_expected(
         escape_identifier(col_name)
     ));
 
-    push_mysql_update_value(&mut qb, &new_val, text, max_blob_size)?;
+    push_mysql_update_value(&mut qb, &new_val, text, max_blob_size, is_spatial)?;
 
     single_row::execute_on_one_row(params, &pool, text, table, qb, |qb| {
         push_pk_conditions(qb, &pk_pairs, text, &col_types)?;
@@ -1234,14 +1260,20 @@ pub async fn insert_record(
     // Behind a prepared-statement-less bastion every value is inlined as an
     // escaped literal instead of bound (see `force_text_protocol`).
     let text = resolve_text_proto(&pool, params).await?;
-    let data = bit_numbers_for_columns(&pool, text, table, data).await?;
+    let written = WrittenTypes::of(data.values());
+    let col_types =
+        get_where_column_types(&pool, text, table, &HashMap::new(), None, written).await?;
 
     let mut cols = Vec::new();
     let mut vals = Vec::new();
 
     for (k, v) in data {
         cols.push(format!("`{}`", k));
-        vals.push(v);
+        let is_spatial = col_types.spatial_columns.contains(&k.to_lowercase());
+        vals.push((
+            bit_number_for_column(&col_types.bit_columns, &k, v),
+            is_spatial,
+        ));
     }
 
     // Allow empty inserts for auto-generated values (e.g., auto-increment PKs)
@@ -1255,7 +1287,7 @@ pub async fn insert_record(
         ));
 
         let mut separated = qb.separated(", ");
-        for val in vals {
+        for (val, is_spatial) in vals {
             match val {
                 serde_json::Value::Number(n) => {
                     if n.is_i64() {
@@ -1283,13 +1315,13 @@ pub async fn insert_record(
                         } else {
                             separated.push_bind(bytes);
                         }
-                    } else if is_raw_sql_function(&s) {
+                    } else if is_spatial && is_raw_sql_function(&s) {
                         // If it's a raw SQL function (e.g., ST_GeomFromText('POINT(1 2)', 4326))
                         // insert it directly without parameter binding
-                        separated.push_unseparated(&s);
-                    } else if is_wkt_geometry(&s) {
+                        separated.push(&s);
+                    } else if is_spatial && is_wkt_geometry(&s) {
                         // If it's WKT geometry format, wrap with ST_GeomFromText
-                        separated.push_unseparated("ST_GeomFromText(");
+                        separated.push("ST_GeomFromText(");
                         if text.enabled {
                             separated.push_unseparated(mysql_string_literal(
                                 &s,
@@ -1323,7 +1355,7 @@ pub async fn insert_record(
                 }
                 serde_json::Value::Object(_) | serde_json::Value::Array(_) => {
                     let json_str = serde_json::to_string(&val).map_err(|e| e.to_string())?;
-                    separated.push_unseparated("CAST(");
+                    separated.push("CAST(");
                     if text.enabled {
                         separated.push_unseparated(mysql_string_literal(
                             &json_str,

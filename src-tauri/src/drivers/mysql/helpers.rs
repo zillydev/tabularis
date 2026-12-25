@@ -163,18 +163,56 @@ pub(super) fn is_wkt_geometry(s: &str) -> bool {
 /// Checks if a string value is a raw SQL function call (e.g., ST_GeomFromText(...))
 /// This is used to detect when user has entered a complete SQL function that should
 /// be inserted directly into the query without parameter binding
+///
+/// The text must be that one call and nothing else: what follows it would
+/// become part of the statement, and a comment would cut off its WHERE.
 pub(super) fn is_raw_sql_function(s: &str) -> bool {
-    let trimmed = s.trim().to_uppercase();
-    // Check for common SQL spatial function patterns
-    // Functions starting with ST_ followed by parenthesis
-    if trimmed.starts_with("ST_") {
-        return trimmed.contains('(');
+    let trimmed = s.trim();
+    let Some(open) = trimmed.find('(') else {
+        return false;
+    };
+    let name = trimmed[..open].trim_end().to_uppercase();
+    let is_spatial = name
+        .strip_prefix("ST_")
+        .is_some_and(|rest| rest.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
+        || matches!(
+            name.as_str(),
+            "GEOMFROMTEXT" | "GEOMFROMWKB" | "POINTFROMTEXT" | "POINTFROMWKB"
+        );
+    is_spatial && is_one_parenthesized_group(&trimmed[open..])
+}
+
+/// Whether `s`, which starts with `(`, ends at its matching `)`. Backslashes
+/// and comments are refused, as their meaning depends on the server's mode.
+fn is_one_parenthesized_group(s: &str) -> bool {
+    let mut depth = 0usize;
+    let mut quote: Option<char> = None;
+    let mut chars = s.char_indices().peekable();
+    while let Some((at, c)) = chars.next() {
+        if c == '\\' {
+            return false;
+        }
+        if let Some(open_quote) = quote {
+            if c == open_quote {
+                quote = None;
+            }
+            continue;
+        }
+        let next = chars.peek().map(|(_, next)| *next);
+        match (c, next) {
+            ('\'' | '"' | '`', _) => quote = Some(c),
+            ('-', Some('-')) | ('/', Some('*')) | ('#' | ';', _) => return false,
+            ('(', _) => depth += 1,
+            (')', _) => {
+                depth -= 1;
+                if depth == 0 {
+                    return at + 1 == s.len();
+                }
+            }
+            _ => {}
+        }
     }
-    // Legacy function names
-    trimmed.starts_with("GEOMFROMTEXT(")
-        || trimmed.starts_with("GEOMFROMWKB(")
-        || trimmed.starts_with("POINTFROMTEXT(")
-        || trimmed.starts_with("POINTFROMWKB(")
+    false
 }
 
 /// Maps MySQL's `DATA_TYPE` / `COLUMN_TYPE` pair to the `(data_type, full_type)`

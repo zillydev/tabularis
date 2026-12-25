@@ -105,10 +105,43 @@ fn mysql_json_update_value_binds_without_json_cast() {
         &serde_json::json!({ "ok": true }),
         TextProto::PREPARED,
         1024,
+        false,
     )
     .unwrap();
 
     assert_eq!(qb.sql(), "SET `payload` = ?");
+}
+
+#[test]
+fn a_spatial_function_is_sql_only_in_a_spatial_column() {
+    let render = |value: &str, is_spatial| {
+        let mut qb = sqlx::QueryBuilder::<sqlx::MySql>::new("SET `c` = ");
+        let value = serde_json::json!(value);
+        push_mysql_update_value(&mut qb, &value, TextProto::PREPARED, 1024, is_spatial).unwrap();
+        qb.sql().to_string()
+    };
+    for call in [
+        "ST_GeomFromText('POINT(1 2)', 4326)",
+        "st_buffer(ST_GeomFromText('POINT(1 2)'), 5)",
+        "PointFromText('POINT(1 2)')",
+        "ST_GeomFromText(')''(')",
+    ] {
+        assert_eq!(render(call, true), format!("SET `c` = {call}"));
+        assert_eq!(render(call, false), "SET `c` = ?");
+    }
+    for text in [
+        "ST_X(p) -- note",
+        "ST_X(p), other = 1",
+        "ST_X(p) OR (1)",
+        "ST_X(p) # note",
+        "ST_X(p /* note */)",
+        "ST_X('a\\') -- ')",
+        "ST_X(p",
+        "ST_X p(1)",
+        "ST_",
+    ] {
+        assert_eq!(render(text, true), "SET `c` = ?", "{text}");
+    }
 }
 
 #[test]
@@ -120,6 +153,7 @@ fn mysql_json_update_value_inlines_without_json_cast_in_text_protocol() {
         &serde_json::json!({ "ok": true }),
         TextProto::protocol_only(true),
         1024,
+        false,
     )
     .unwrap();
 
