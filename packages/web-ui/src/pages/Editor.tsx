@@ -1354,10 +1354,11 @@ export const Editor = ({commandScopeId}: EditorProps) => {
     // its (now wrong-table) column metadata over the newer run's.
     const queryGenerationRef = useRef(queryGenerations);
     const activeQueryRequestIdsRef = useRef<Set<string>>(new Set());
-    // A reload that would throw away unsaved grid edits waits here for the
-    // user's answer, and `proceed` runs it once they agree (#1793).
+    // A reload or a closing tab that would throw away unsaved grid edits waits
+    // here for the user's answer, and `proceed` runs it once they agree (#1793).
     const [discardRequest, setDiscardRequest] = useState<{
         proceed: () => void;
+        isClosing?: boolean;
         cancel?: () => void;
     } | null>(null);
     // Bumped when a filter, sort or limit change is declined, so the toolbar
@@ -1777,12 +1778,22 @@ export const Editor = ({commandScopeId}: EditorProps) => {
             }
             action();
         };
-        if (!hasUnsavedSqlFileTabs(tabsRef.current, tabIds)) {
-            close();
+        const askAboutFiles = () => {
+            if (!hasUnsavedSqlFileTabs(tabsRef.current, tabIds)) {
+                close();
+                return;
+            }
+            pendingTabCloseActionRef.current = close;
+            setHasPendingSqlFileClose(true);
+        };
+        if (tabsRef.current.some((tab) => tabIds.includes(tab.id) && hasPendingTableEdits(tab))) {
+            // One prompt at a time, as for a reload.
+            if (!discardRequestRef.current) {
+                setDiscardRequest({proceed: askAboutFiles, isClosing: true});
+            }
             return;
         }
-        pendingTabCloseActionRef.current = close;
-        setHasPendingSqlFileClose(true);
+        askAboutFiles();
     }, []);
 
     const clearEntryScrollTops = useCallback((tabId: string) => {
@@ -9573,7 +9584,11 @@ export const Editor = ({commandScopeId}: EditorProps) => {
                     request?.cancel?.();
                 }}
                 title={t('editor.discardTableEditsTitle')}
-                message={t('editor.discardTableEditsMessage')}
+                message={t(
+                    discardRequest?.isClosing
+                        ? 'editor.discardEditsOnCloseMessage'
+                        : 'editor.discardTableEditsMessage',
+                )}
                 confirmLabel={t('editor.discardTableEdits')}
                 onConfirm={() => {
                     const request = discardRequest;

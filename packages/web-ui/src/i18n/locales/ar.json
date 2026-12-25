@@ -2673,6 +2673,7 @@
     "unsavedSqlFileMessage": "يحتوي ملف SQL واحد أو أكثر على تغييرات غير محفوظة. سيؤدي إغلاق علامات التبويب هذه إلى تجاهل تلك التغييرات.",
     "discardSqlFileChanges": "تجاهل التغييرات",
     "discardTableEditsTitle": "هل تريد تجاهل التعديلات غير المحفوظة؟",
+    "discardEditsOnCloseMessage": "توجد تعديلات غير محفوظة على الجدول. سيؤدي الإغلاق إلى تجاهلها.",
     "discardTableEditsMessage": "يحتوي هذا الجدول على تعديلات غير محفوظة. سيؤدي تحميل صفوف جديدة إلى تجاهلها.",
     "discardTableEdits": "تجاهل التعديلات",
     "saveFile": "حفظ",

@@ -2695,6 +2695,7 @@
     "unsavedSqlFileMessage": "Uno o más archivos SQL tienen cambios sin guardar. Al cerrar estas pestañas se descartarán.",
     "discardSqlFileChanges": "Descartar cambios",
     "discardTableEditsTitle": "¿Descartar los cambios sin guardar?",
+    "discardEditsOnCloseMessage": "Hay cambios de tabla sin guardar. Se descartarán al cerrar.",
     "discardTableEditsMessage": "Esta tabla tiene cambios sin guardar. Se descartarán al cargar nuevas filas.",
     "discardTableEdits": "Descartar cambios",
     "saveFile": "Guardar",

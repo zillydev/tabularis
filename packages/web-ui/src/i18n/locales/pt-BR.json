@@ -2603,6 +2603,7 @@
     "unsavedSqlFileMessage": "Um ou mais arquivos SQL têm alterações não salvas. Fechar essas abas descartará as alterações.",
     "discardSqlFileChanges": "Descartar alterações",
     "discardTableEditsTitle": "Descartar as alterações não salvas?",
+    "discardEditsOnCloseMessage": "Há alterações de tabela não salvas. Elas serão descartadas ao fechar.",
     "discardTableEditsMessage": "Esta tabela tem alterações não salvas. Elas serão descartadas ao carregar novas linhas.",
     "discardTableEdits": "Descartar alterações",
     "saveFile": "Salvar",

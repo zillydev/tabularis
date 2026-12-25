@@ -2579,6 +2579,7 @@
     "unsavedSqlFileMessage": "Satu atau beberapa file SQL memiliki perubahan yang belum disimpan. Menutup tab ini akan membuang perubahan tersebut.",
     "discardSqlFileChanges": "Buang Perubahan",
     "discardTableEditsTitle": "Buang edit yang belum disimpan?",
+    "discardEditsOnCloseMessage": "Ada edit tabel yang belum disimpan. Menutup akan membuangnya.",
     "discardTableEditsMessage": "Tabel ini memiliki edit yang belum disimpan. Memuat baris baru akan membuangnya.",
     "discardTableEdits": "Buang Edit",
     "saveFile": "Simpan",

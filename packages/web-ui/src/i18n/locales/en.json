@@ -2622,6 +2622,7 @@
     "unsavedSqlFileMessage": "One or more SQL files have unsaved changes. Closing these tabs will discard those changes.",
     "discardSqlFileChanges": "Discard Changes",
     "discardTableEditsTitle": "Discard unsaved edits?",
+    "discardEditsOnCloseMessage": "There are unsaved table edits. Closing will discard them.",
     "discardTableEditsMessage": "This table has unsaved edits. Loading new rows will discard them.",
     "discardTableEdits": "Discard Edits",
     "saveFile": "Save",

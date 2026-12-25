@@ -2612,6 +2612,7 @@
     "unsavedSqlFileMessage": "Uno o più file SQL contengono modifiche non salvate. Chiudendo queste schede, le modifiche verranno perse.",
     "discardSqlFileChanges": "Scarta modifiche",
     "discardTableEditsTitle": "Scartare le modifiche non salvate?",
+    "discardEditsOnCloseMessage": "Ci sono modifiche alla tabella non salvate. Andranno perse alla chiusura.",
     "discardTableEditsMessage": "Questa tabella ha modifiche non salvate. Andranno perse caricando nuove righe.",
     "discardTableEdits": "Scarta modifiche",
     "saveFile": "Salva",

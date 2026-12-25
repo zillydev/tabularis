@@ -2551,6 +2551,7 @@
     "unsavedSqlFileMessage": "Eine oder mehrere SQL-Dateien enthalten ungespeicherte Änderungen. Beim Schließen dieser Tabs gehen sie verloren.",
     "discardSqlFileChanges": "Änderungen verwerfen",
     "discardTableEditsTitle": "Nicht gespeicherte Änderungen verwerfen?",
+    "discardEditsOnCloseMessage": "Es gibt nicht gespeicherte Tabellenänderungen. Sie gehen beim Schließen verloren.",
     "discardTableEditsMessage": "Diese Tabelle hat nicht gespeicherte Änderungen. Sie gehen verloren, wenn neue Zeilen geladen werden.",
     "discardTableEdits": "Änderungen verwerfen",
     "saveFile": "Speichern",

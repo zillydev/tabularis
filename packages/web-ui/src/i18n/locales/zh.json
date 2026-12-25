@@ -2512,6 +2512,7 @@
     "unsavedSqlFileMessage": "一个或多个 SQL 文件包含未保存的更改。关闭这些标签页将放弃更改。",
     "discardSqlFileChanges": "放弃更改",
     "discardTableEditsTitle": "要放弃未保存的更改吗？",
+    "discardEditsOnCloseMessage": "表有未保存的更改。关闭会将其放弃。",
     "discardTableEditsMessage": "此表有未保存的更改。加载新行会将其放弃。",
     "discardTableEdits": "放弃更改",
     "saveFile": "保存",

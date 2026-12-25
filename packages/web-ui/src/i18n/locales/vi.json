@@ -2580,6 +2580,7 @@
     "unsavedSqlFileMessage": "Một hoặc nhiều tệp SQL có thay đổi chưa lưu. Đóng các tab này sẽ bỏ những thay đổi đó.",
     "discardSqlFileChanges": "Bỏ thay đổi",
     "discardTableEditsTitle": "Bỏ các thay đổi chưa lưu?",
+    "discardEditsOnCloseMessage": "Có thay đổi bảng chưa lưu. Chúng sẽ bị mất khi đóng.",
     "discardTableEditsMessage": "Bảng này có thay đổi chưa lưu. Chúng sẽ bị mất khi tải các hàng mới.",
     "discardTableEdits": "Bỏ thay đổi",
     "saveFile": "Lưu",

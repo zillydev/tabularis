@@ -502,6 +502,24 @@ describe('unsaved grid edits and explicit reloads (#1793)', () => {
         expect(tab().pendingChanges).toBeUndefined();
     });
 
+    it('asks before a tab with unsaved edits closes', async () => {
+        render(<Harness initialTabs={[withEdit(initialTab())]} />);
+        const close = () =>
+            act(async () => void fireEvent.click(screen.getByLabelText('editor.closeTab')));
+
+        await close();
+        await act(async () => {
+            fireEvent.click(screen.getByText('cancel editor.discardTableEditsTitle'));
+        });
+        expect(tab().pendingChanges).toBeDefined();
+
+        await close();
+        await act(async () => {
+            fireEvent.click(screen.getByText('confirm editor.discardTableEditsTitle'));
+        });
+        expect(context.tabs).toEqual([]);
+    });
+
     it('asks before paging, then loads the page they asked for', async () => {
         render(<Harness initialTabs={[withEdit(initialTab())]} />);
 

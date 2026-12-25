@@ -2624,6 +2624,7 @@
     "unsavedSqlFileMessage": "Un ou plusieurs fichiers SQL ont des modifications non enregistrées. La fermeture de ces onglets les supprimera.",
     "discardSqlFileChanges": "Ignorer les modifications",
     "discardTableEditsTitle": "Ignorer les modifications non enregistrées ?",
+    "discardEditsOnCloseMessage": "Des modifications de table ne sont pas enregistrées. Elles seront perdues à la fermeture.",
     "discardTableEditsMessage": "Cette table contient des modifications non enregistrées. Elles seront perdues au chargement de nouvelles lignes.",
     "discardTableEdits": "Ignorer les modifications",
     "saveFile": "Enregistrer",
