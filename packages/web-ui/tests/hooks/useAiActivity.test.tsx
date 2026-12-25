@@ -136,6 +136,22 @@ describe('useAiActivity', () => {
         });
     });
 
+    it('drops an approval that another window decided', async () => {
+        let listed: PendingApproval[] = [pending];
+        invokeMock.mockImplementation((command) =>
+            Promise.resolve(command === 'list_pending_approvals' ? listed : undefined),
+        );
+        const {result} = renderHook(() => usePendingApprovals());
+        await waitFor(() => expect(result.current.pending).toEqual([pending]));
+
+        listed = [];
+        await act(async () => {
+            eventHandler?.({event: 'ai://pending_approval', id: 1, payload: pending});
+        });
+
+        await waitFor(() => expect(result.current.pending).toEqual([]));
+    });
+
     it('drops an approval that no longer exists when deciding on it fails', async () => {
         let listed: PendingApproval[] = [pending];
         invokeMock.mockImplementation((command) => {

@@ -3,12 +3,13 @@
 //! main app only reads and decides on them through these endpoints.
 
 use crate::ai_activity::EventFilter;
+use crate::ai_approval_watcher::PENDING_APPROVAL_EVENT;
 use crate::ai_notebook_export::NotebookExport;
 use crate::application::ai::{self, AiCommand};
 use crate::runtime::{state::ApplicationState, RuntimeContext};
 use serde_json::Value;
 use std::sync::Arc;
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 
 async fn execute(app: &AppHandle, command: AiCommand) -> Result<Value, String> {
     let state = app.state::<Arc<ApplicationState>>();
@@ -48,7 +49,9 @@ pub async fn decide_pending_approval(
     reason: Option<String>,
     edited_query: Option<String>,
 ) -> Result<Value, String> {
-    execute(
+    // Read first: the waiting MCP process deletes the request once it sees the decision.
+    let request = crate::ai_approval::read_pending(&approval_id).ok().flatten();
+    let decided = execute(
         &app,
         AiCommand::DecidePendingApproval {
             approval_id,
@@ -57,7 +60,14 @@ pub async fn decide_pending_approval(
             edited_query,
         },
     )
-    .await
+    .await?;
+    // Every window shows the request and reloads its list on this event, which leaves decided ones out.
+    if let Some(request) = request {
+        if let Err(e) = app.emit(PENDING_APPROVAL_EVENT, &request) {
+            log::warn!("Failed to emit {}: {}", PENDING_APPROVAL_EVENT, e);
+        }
+    }
+    Ok(decided)
 }
 
 #[tauri::command]
