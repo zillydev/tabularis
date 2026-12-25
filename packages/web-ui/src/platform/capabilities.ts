@@ -152,6 +152,7 @@ export type SystemThemeListener = (isDark: boolean) => void;
 export interface AppMenuItemSpec {
     readonly id: string;
     readonly label: string;
+    readonly accelerator?: string;
     readonly run: () => void;
 }
 
@@ -210,6 +211,8 @@ export interface PlatformCapabilities {
      * application. The caller decides on which platforms and windows to call it.
      */
     setAppMenu?(sections: readonly AppMenuSectionSpec[]): Promise<void>;
+    /** Opens another window on the connections page. */
+    openNewWindow?(): Promise<void>;
     /** Shows, restores and focuses the hosting window. */
     focusCurrentWindow?(): Promise<void>;
     getSystemIsDark(): Promise<boolean>;

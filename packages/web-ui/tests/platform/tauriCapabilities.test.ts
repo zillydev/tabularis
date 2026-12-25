@@ -37,6 +37,7 @@ const createOperations = (): TauriPlatformOperations => ({
     setNativeWindowTheme: vi.fn(),
     setInterfaceScale: vi.fn().mockResolvedValue(undefined),
     setAppMenu: vi.fn().mockResolvedValue(undefined),
+    openNewWindow: vi.fn().mockResolvedValue(undefined),
     focusCurrentWindow: vi.fn().mockResolvedValue(undefined),
     getSystemIsDark: vi.fn().mockResolvedValue(false),
     listenForSystemThemeChanges: vi.fn().mockResolvedValue(vi.fn()),

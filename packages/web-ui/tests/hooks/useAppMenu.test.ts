@@ -11,6 +11,7 @@ const checkForUpdatesMock = vi.fn();
 const openExternalUrlMock = vi.fn(async () => undefined);
 const setAppMenuMock = vi.fn(async (_sections: readonly AppMenuSectionSpec[]) => undefined);
 const focusCurrentWindowMock = vi.fn(async () => undefined);
+const openNewWindowMock = vi.fn(async () => undefined);
 let environment = 'tauri';
 let installationSource: string | null = null;
 let isDownloading = false;
@@ -37,6 +38,7 @@ const platform = {
     openExternalUrl: openExternalUrlMock,
     setAppMenu: setAppMenuMock,
     focusCurrentWindow: focusCurrentWindowMock,
+    openNewWindow: openNewWindowMock,
 };
 vi.mock('@/hooks/usePlatformCapabilities', () => ({usePlatformCapabilities: () => platform}));
 
@@ -105,7 +107,20 @@ describe('useAppMenu', () => {
         expect(checkForUpdatesMock).not.toHaveBeenCalled();
     });
 
-    it('brings the main window to the front for every action except the links', async () => {
+    it('opens a new window with Cmd+N', async () => {
+        renderHook(() => useAppMenu());
+        await waitFor(() => expect(setAppMenuMock).toHaveBeenCalled());
+
+        clickItem('new_window');
+
+        expect(openNewWindowMock).toHaveBeenCalledOnce();
+        const accelerators = installedItems().filter((item) => item.accelerator);
+        expect(accelerators).toMatchObject([
+            {id: 'tabularis:new_window', accelerator: 'CmdOrCtrl+N'},
+        ]);
+    });
+
+    it('brings the main window to the front except for links and New Window', async () => {
         renderHook(() => useAppMenu());
         await waitFor(() => expect(setAppMenuMock).toHaveBeenCalled());
 
@@ -115,7 +130,8 @@ describe('useAppMenu', () => {
         for (const id of ids) {
             focusCurrentWindowMock.mockClear();
             clickItem(id);
-            expect(focusCurrentWindowMock, id).toHaveBeenCalledTimes(id in APP_MENU_LINKS ? 0 : 1);
+            const keepsFocus = id in APP_MENU_LINKS || id === 'new_window';
+            expect(focusCurrentWindowMock, id).toHaveBeenCalledTimes(keepsFocus ? 0 : 1);
         }
     });
 

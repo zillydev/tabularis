@@ -85,6 +85,7 @@ export interface TauriPlatformOperations {
     setNativeWindowTheme(theme: NativeWindowTheme | null): Promise<void>;
     setInterfaceScale(factor: number): Promise<void>;
     setAppMenu(sections: readonly AppMenuSectionSpec[]): Promise<void>;
+    openNewWindow(): Promise<void>;
     focusCurrentWindow(): Promise<void>;
     getSystemIsDark(): Promise<boolean>;
     listenForSystemThemeChanges(onChange: SystemThemeListener): Promise<() => void>;
@@ -141,7 +142,12 @@ export async function installTauriAppMenu(sections: readonly AppMenuSectionSpec[
                 section.entries.map((entry) =>
                     entry === 'separator'
                         ? PredefinedMenuItem.new({item: 'Separator'})
-                        : MenuItem.new({id: entry.id, text: entry.label, action: entry.run}),
+                        : MenuItem.new({
+                              id: entry.id,
+                              text: entry.label,
+                              accelerator: entry.accelerator,
+                              action: entry.run,
+                          }),
                 ),
             );
             handles.push(...items);
@@ -371,6 +377,7 @@ const defaultTauriOperations: TauriPlatformOperations = {
     setNativeWindowTheme: (theme) => getCurrentWindow().setTheme(theme),
     setInterfaceScale: (factor) => getCurrentWebview().setZoom(factor),
     setAppMenu: installTauriAppMenu,
+    openNewWindow: () => invoke<void>('open_new_window'),
     // Stays async so a failing getCurrentWindow() rejects instead of throwing to the caller.
     focusCurrentWindow: async () => bringWindowToFront(getCurrentWindow()),
     getSystemIsDark: getTauriSystemIsDark,
@@ -623,6 +630,10 @@ export class TauriPlatformCapabilities implements PlatformCapabilities {
 
     setAppMenu(sections: readonly AppMenuSectionSpec[]): Promise<void> {
         return this.operations.setAppMenu(sections);
+    }
+
+    openNewWindow(): Promise<void> {
+        return this.operations.openNewWindow();
     }
 
     focusCurrentWindow(): Promise<void> {

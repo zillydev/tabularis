@@ -27,6 +27,7 @@ pub mod health_check;
 pub mod linked_folders;
 pub mod log_commands;
 pub mod mcp;
+pub mod new_window;
 pub mod notebooks;
 pub mod plugins;
 pub mod preferences;
@@ -362,7 +363,7 @@ pub fn run(args: crate::cli::Args, log_buffer: crate::logger::SharedLogBuffer) {
                 tauri::WindowEvent::Destroyed => {
                     let app = window.app_handle();
                     let restored =
-                        tauri::menu::Menu::default(app).and_then(|menu| app.set_menu(menu));
+                        new_window::default_menu(app).and_then(|menu| app.set_menu(menu));
                     if let Err(e) = restored {
                         log::warn!("Failed to restore the default menu: {}", e);
                     }
@@ -370,6 +371,7 @@ pub fn run(args: crate::cli::Args, log_buffer: crate::logger::SharedLogBuffer) {
                 _ => {}
             }
         })
+        .on_menu_event(new_window::on_menu_event)
         .invoke_handler(tauri::generate_handler![
             system_theme::get_linux_system_theme,
             external_url::open_external_url,
@@ -757,6 +759,7 @@ pub fn run(args: crate::cli::Args, log_buffer: crate::logger::SharedLogBuffer) {
             // JSON Viewer
             // Connection Window
             connection_window::open_connection_window,
+            new_window::open_new_window,
             // Task Manager
             task_manager::get_process_list,
             task_manager::get_system_stats,

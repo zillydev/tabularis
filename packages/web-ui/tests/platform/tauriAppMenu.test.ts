@@ -79,7 +79,11 @@ describe('installTauriAppMenu', () => {
         const run = vi.fn();
         await installTauriAppMenu([
             {submenu: null, position: 1, entries: [{id: 'a', label: 'A', run}, 'separator']},
-            {submenu: 'Help', position: null, entries: [{id: 'b', label: 'B', run}]},
+            {
+                submenu: 'Help',
+                position: null,
+                entries: [{id: 'b', label: 'B', accelerator: 'CmdOrCtrl+B', run}],
+            },
         ]);
 
         const [app, , edit, , , help] = menuState.menus[0].submenus;
@@ -87,7 +91,10 @@ describe('installTauriAppMenu', () => {
             {items: [{id: 'a', text: 'A', action: run}, {item: 'Separator'}], position: 1},
         ]);
         expect(help.inserted).toMatchObject([
-            {items: [{id: 'b', text: 'B', action: run}], position: null},
+            {
+                items: [{id: 'b', text: 'B', accelerator: 'CmdOrCtrl+B', action: run}],
+                position: null,
+            },
         ]);
         expect(edit.inserted).toEqual([]);
         expect(menuState.setAsAppMenu).toHaveBeenCalledOnce();

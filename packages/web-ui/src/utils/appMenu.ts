@@ -4,6 +4,7 @@ import type {AppMenuSectionSpec} from '@/platform/capabilities';
 export type AppMenuActionId =
     | 'check_for_updates'
     | 'open_settings'
+    | 'new_window'
     | 'new_connection'
     | 'open_connections'
     | 'command_palette'
@@ -18,6 +19,7 @@ export type AppMenuActionId =
 export interface AppMenuAction {
     readonly id: AppMenuActionId;
     readonly labelKey: string;
+    readonly accelerator?: string;
 }
 
 export type AppMenuEntry = AppMenuAction | 'separator';
@@ -27,9 +29,9 @@ export interface AppMenuSection extends Omit<AppMenuSectionSpec, 'entries'> {
 }
 
 /**
- * Entries added to the default macOS menu. No entry has an accelerator:
- * a native accelerator consumes the key before the webview sees it, and the
- * app already handles these shortcuts in JavaScript.
+ * Entries added to the default macOS menu. A native accelerator consumes the
+ * key before the webview sees it, and the app handles its shortcuts in
+ * JavaScript. New Window has one, because it must work with no window focused.
  */
 export const APP_MENU_SECTIONS: readonly AppMenuSection[] = [
     {
@@ -46,6 +48,7 @@ export const APP_MENU_SECTIONS: readonly AppMenuSection[] = [
         submenu: 'File',
         position: 0,
         entries: [
+            {id: 'new_window', labelKey: 'appMenu.newWindow', accelerator: 'CmdOrCtrl+N'},
             {id: 'new_connection', labelKey: 'appMenu.newConnection'},
             {id: 'open_connections', labelKey: 'appMenu.openConnections'},
             'separator',

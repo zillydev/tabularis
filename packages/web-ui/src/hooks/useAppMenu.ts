@@ -43,6 +43,11 @@ export function useAppMenu() {
                 if (canCheck && !isDownloading) void checkForUpdates(true);
             },
             open_settings: () => navigate('/settings'),
+            new_window: () => {
+                platform.openNewWindow?.().catch((err: unknown) => {
+                    console.error('Failed to open a new window:', err);
+                });
+            },
             new_connection: () => navigate('/connections', {state: {openNew: true}}),
             open_connections: () => navigate('/connections'),
             command_palette: () => openPalette('all'),
@@ -83,11 +88,13 @@ export function useAppMenu() {
                     : {
                           id: `tabularis:${entry.id}`,
                           label: t(entry.labelKey),
+                          accelerator: entry.accelerator,
                           run: () => {
                               // The menu bar is shared by every window, but the actions
                               // change this one, so it must not stay behind another window.
-                              // Links open in the browser and leave the app as it is.
-                              if (!(entry.id in APP_MENU_LINKS)) {
+                              // Links open in the browser and leave the app as it is, and a
+                              // new window belongs on the current Space, not on this one's.
+                              if (!(entry.id in APP_MENU_LINKS) && entry.id !== 'new_window') {
                                   platform.focusCurrentWindow?.().catch((err: unknown) => {
                                       console.error('Failed to focus the main window:', err);
                                   });
