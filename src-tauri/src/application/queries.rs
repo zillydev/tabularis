@@ -1648,12 +1648,7 @@ fn cancellation_slots_for_cancel(
 }
 
 pub(super) fn sanitize_user_query(query: &str) -> String {
-    query
-        .trim()
-        .trim_end_matches(';')
-        .replace('\u{2018}', "'")
-        .replace('\u{2019}', "'")
-        .replace(['\u{201C}', '\u{201D}'], "\"")
+    super::curly_quotes::straighten_delimiters(query.trim().trim_end_matches(';'))
 }
 
 fn emit_database_dropped(

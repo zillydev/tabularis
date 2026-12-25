@@ -182,14 +182,14 @@ async fn a_slow_preview_ends_with_a_reason() {
 /// The editor runs the cleaned text. An approved write runs as it was sent.
 #[tokio::test]
 async fn only_the_editor_replaces_typographic_quotes() {
-    let sql = "DELETE FROM customers WHERE name = 'a\u{201D}b'";
     let rows = json!([[1, "FR", "DE", 1]]);
-
+    let typed = "DELETE FROM customers WHERE name = \u{2018}ab\u{2019}";
     let (driver, _) = plugin(plain_table(), answer(rows.clone()));
-    let editor = run_preview(&driver, sql, 10).await.unwrap();
-    assert!(editor.preview_sql.contains("'a\"b'"));
-    assert_eq!(editor.source_sql, sql);
+    let editor = run_preview(&driver, typed, 10).await.unwrap();
+    assert!(editor.preview_sql.contains("'ab'"));
+    assert_eq!(editor.source_sql, typed);
 
+    let sql = "DELETE FROM customers WHERE name = 'a\u{201D}b'";
     let (driver, _) = plugin(plain_table(), answer(rows));
     let approval = preview_before_approval(&driver, &ConnectionParams::default(), request(sql, 10))
         .await

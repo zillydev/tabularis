@@ -4,6 +4,7 @@ pub mod api;
 pub mod connection_files;
 pub mod connection_lifecycle;
 pub mod connections;
+mod curly_quotes;
 pub mod data_files;
 pub mod database_objects;
 pub mod database_transfers;
