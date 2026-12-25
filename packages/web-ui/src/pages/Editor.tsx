@@ -45,6 +45,7 @@ import {
     joinWriteCells,
     removeJoinCellCopies,
     resolveJoinChange,
+    showsOtherSources,
     type JoinEditGridBinding,
     type JoinEditModel,
 } from '@/utils/columnEditability';
@@ -93,6 +94,7 @@ import {
     usesMultiDatabaseLayout,
     resolveHistoryDatabase,
     resolveFlatMultiDbTabDatabase,
+    resolveResultScope,
     resolveTabQuerySchema,
     selectFlatMultiDbTabDatabase,
     toFlatMultiDbTabTarget,
@@ -460,6 +462,13 @@ interface RunQueryOptions {
 }
 
 const NO_VIEW_NAMES: ReadonlySet<string> = new Set();
+
+/** A console result with no table behind it cannot be edited. */
+const READ_ONLY_RESULT: Partial<Tab> = {
+    activeTable: null,
+    pkColumns: null,
+    columnMetadata: undefined,
+};
 
 interface EditorProps {
     /** Split panes provide a connection id; the routed editor owns the root scope. */
@@ -1575,16 +1584,27 @@ export const Editor = ({commandScopeId}: EditorProps) => {
                 : NO_VIEW_NAMES,
         [joinEditEnabled, views, materializedViews],
     );
-    // Only the schema or database a saved change is written to (the scope
-    // Save uses): a source table in another one stays locked, as a qualified
-    // name does for a single table.
-    const joinEditScope = getTableDataChangeScope(
-        activeCapabilities,
-        isMultiDb ? activeTabQuerySchema : activeTab?.schema,
-        activeSchema,
-        activeTab?.database,
+    // Where the shown result was read from. The tab's own scope can have moved
+    // on since: a click in the sidebar changes the active schema.
+    const resultSource = activeTab?.resultSource;
+    const resultSchema = resultSource ? resultSource.schema : activeTabQuerySchema;
+    const resultDatabase = resultSource ? resultSource.database : activeTab?.database;
+    const tabWriteSchema = isMultiDb ? activeTabQuerySchema : activeTab?.schema;
+    // The scope Save writes to.
+    const resultWriteScope = useMemo(
+        () =>
+            getTableDataChangeScope(
+                activeCapabilities,
+                resultSource ? resultSource.schema : tabWriteSchema,
+                resultSource ? undefined : activeSchema,
+                resultDatabase,
+            ),
+        [activeCapabilities, activeSchema, resultDatabase, resultSource, tabWriteSchema],
     );
-    const joinEditNamespace = joinEditScope.schema ?? joinEditScope.database ?? activeDatabaseName;
+    // Only that schema or database: a source table in another one stays
+    // locked, as a qualified name does for a single table.
+    const joinEditNamespace =
+        resultWriteScope.schema ?? resultWriteScope.database ?? activeDatabaseName;
     const joinEditContextSchemas = useMemo(
         () => (joinEditNamespace ? [joinEditNamespace] : []),
         [joinEditNamespace],
@@ -1597,8 +1617,8 @@ export const Editor = ({commandScopeId}: EditorProps) => {
         sql: activeTab ? (lastRunQueryRef.current[activeTab.id] ?? activeTab.query) : null,
         viewNames,
         contextSchemas: joinEditContextSchemas,
-        schema: activeTabQuerySchema,
-        database: activeTab?.database,
+        schema: resultSchema,
+        database: resultDatabase,
     });
     // The result column names the grid shows: unique labels for a join result,
     // so a repeated name such as `id` gets its own lock reason.
@@ -1845,7 +1865,7 @@ export const Editor = ({commandScopeId}: EditorProps) => {
             tabId?: string,
             tabSchema?: string,
             tabDatabase?: string,
-            consoleRun?: {sql: string; resultColumns: string[]},
+            consoleRun?: {sql: string; result: QueryResult; namespace?: string},
         ) => {
             if (!activeConnectionId) return;
             const effectiveSchema = tabSchema ?? activeSchema;
@@ -1877,22 +1897,20 @@ export const Editor = ({commandScopeId}: EditorProps) => {
                         }),
                 ]);
                 if (isStale()) return;
-                if (
-                    targetId &&
-                    consoleRun &&
-                    relabelsTableColumns(
-                        consoleRun.sql,
-                        consoleRun.resultColumns,
-                        cols.map((c) => c.name),
-                    )
-                ) {
-                    // Without a table behind it the result is read-only.
-                    updateTab(targetId, {
-                        activeTable: null,
-                        pkColumns: null,
-                        columnMetadata: undefined,
-                    });
-                    return;
+                if (consoleRun) {
+                    const {sql, result, namespace} = consoleRun;
+                    const columns = cols.map((c) => c.name);
+                    const isMisleading = result.column_sources
+                        ? showsOtherSources(result.column_sources, result.columns, {
+                              schema: namespace,
+                              table,
+                              columns,
+                          })
+                        : relabelsTableColumns(sql, result.columns, columns);
+                    if (isMisleading) {
+                        updateTab(targetId!, READ_ONLY_RESULT);
+                        return;
+                    }
                 }
                 const pks = cols.filter((c) => c.is_pk).map((c) => c.name);
                 const autoInc = cols.filter((c) => c.is_auto_increment).map((c) => c.name);
@@ -1912,6 +1930,11 @@ export const Editor = ({commandScopeId}: EditorProps) => {
             } catch (e) {
                 console.error('Failed to fetch PK:', e);
                 if (isStale()) return;
+                if (consoleRun) {
+                    // Nothing vouches for the table the result was taken to show.
+                    updateTab(targetId!, READ_ONLY_RESULT);
+                    return;
+                }
                 // Even if PK fetch fails, set pkColumns to null to unblock the UI
                 if (targetId)
                     updateTab(targetId, {
@@ -2232,8 +2255,10 @@ export const Editor = ({commandScopeId}: EditorProps) => {
                 const shouldRecordHistory =
                     targetTab?.type === 'console' || targetTab?.type === 'query_builder';
 
-                const schema = resolveTabQuerySchema(
-                    targetTab,
+                // Paging or refreshing a console result reads it from the same place
+                // again, also when edits stay pending on it.
+                const {schema, database} = resolveResultScope(
+                    sql?.trim() ? {...targetTab, resultSource: undefined} : targetTab,
                     isMultiDb,
                     selectedDatabases,
                     activeSchema,
@@ -2277,7 +2302,7 @@ export const Editor = ({commandScopeId}: EditorProps) => {
                             sessionId: targetTabId,
                             manualCommit: !!targetTab && isManualCommit(targetTab),
                             ...(schema ? {schema} : {}),
-                            ...(targetTab?.database ? {database: targetTab.database} : {}),
+                            ...(database ? {database} : {}),
                         },
                         {requestId: queryRequestId, cancellationId: queryRequestId},
                     );
@@ -2397,12 +2422,13 @@ export const Editor = ({commandScopeId}: EditorProps) => {
                                 ? {}
                                 : {
                                       result: resultWithCount,
+                                      resultSource: {schema: schema ?? undefined, database},
                                       executionTime: end - start,
                                       isLoading: false,
                                       activeTable: tableName || null,
                                       // So does the key: another statement may show other
                                       // values under the same column names.
-                                      ...(tab.type !== 'table' && !isSameQuery
+                                      ...(tab.type !== 'table' && (!isSameQuery || namespaceChanged)
                                           ? {pkColumns: null, columnMetadata: undefined}
                                           : {}),
                                       // FKs belong to the previous table until its metadata loads.
@@ -2429,10 +2455,18 @@ export const Editor = ({commandScopeId}: EditorProps) => {
                                 generation,
                                 targetTabId,
                                 schema ?? undefined,
-                                targetTab?.database,
+                                database,
                                 currentTab?.type === 'table'
                                     ? undefined
-                                    : {sql: textToRun, resultColumns: res.columns},
+                                    : {
+                                          sql: textToRun,
+                                          result: res,
+                                          namespace:
+                                              schema ??
+                                              (activeCapabilities?.schemas
+                                                  ? undefined
+                                                  : (activeDatabaseName ?? undefined)),
+                                      },
                             );
                         } else if (!tableName) {
                             updateTab(targetTabId, {pkColumns: null});
@@ -3237,14 +3271,7 @@ export const Editor = ({commandScopeId}: EditorProps) => {
                     const total = await client.call('count_query', {
                         connectionId: tab.connectionId,
                         query: countTarget,
-                        schema:
-                            resolveTabQuerySchema(
-                                tab,
-                                isMultiDb,
-                                selectedDatabases,
-                                activeSchema,
-                            ) ?? undefined,
-                        database: tab.database,
+                        ...resolveResultScope(tab, isMultiDb, selectedDatabases, activeSchema),
                         // Inside a transaction, count what the tab sees, uncommitted rows included.
                         sessionId: tabTransactionsRef.current.has(tab.id) ? tab.id : undefined,
                     });
@@ -3459,14 +3486,20 @@ export const Editor = ({commandScopeId}: EditorProps) => {
                     : statementToRepeat(tab);
             if (!query) return null;
 
+            const {schema, database} = resolveResultScope(
+                tab,
+                isMultiDb,
+                selectedDatabases,
+                activeSchema,
+            );
             const fetch = () =>
                 fetchAllRows(
                     query,
                     tab.result,
-                    resolveTabQuerySchema(tab, isMultiDb, selectedDatabases, activeSchema),
+                    schema,
                     tab.activeTable,
                     tab.id,
-                    tab.database,
+                    database,
                     tab.pkColumns,
                     isManualCommit(tab),
                 );
@@ -4514,9 +4547,14 @@ export const Editor = ({commandScopeId}: EditorProps) => {
             // In the flat multi-database layout (MySQL) the source tab's
             // database is its schema: keep it, or the new tab would fall back
             // to the first selected database (#1674).
-            const sourceSchema = isMultiDb
-                ? resolveTabQuerySchema(currentTab, isMultiDb, selectedDatabases, activeSchema)
-                : currentTab.schema;
+            const source = resolveResultScope(
+                currentTab,
+                isMultiDb,
+                selectedDatabases,
+                activeSchema,
+            );
+            const sourceSchema =
+                isMultiDb || currentTab.resultSource ? source.schema : currentTab.schema;
             const targetSchema =
                 activeCapabilities?.schemas || isMultiDb
                     ? getReferencedSchema(fk, sourceSchema)
@@ -4526,9 +4564,9 @@ export const Editor = ({commandScopeId}: EditorProps) => {
                 type: 'table',
                 activeTable: fk.ref_table,
                 schema: targetSchema,
-                database: currentTab.database,
-                title: currentTab.database
-                    ? `${fk.ref_table} (${currentTab.database}${targetSchema ? `.${targetSchema}` : ''})`
+                database: source.database,
+                title: source.database
+                    ? `${fk.ref_table} (${source.database}${targetSchema ? `.${targetSchema}` : ''})`
                     : fk.ref_table,
                 filterClause,
                 // Reset clauses that may linger on an existing dedup'd tab
@@ -5388,15 +5426,12 @@ export const Editor = ({commandScopeId}: EditorProps) => {
         }
 
         try {
-            // Fetch table columns. Use the tab's own schema (not the connection-level
-            // activeSchema) so a nested multi-db tab on a non-default schema fetches
-            // columns from the right one.
-            const tabSchema = activeTabQuerySchema;
+            // The columns of the table the new row is written to.
             const columns = await client.call('get_columns', {
                 connectionId: activeConnectionId,
                 tableName: activeTab.activeTable,
-                ...(tabSchema ? {schema: tabSchema} : {}),
-                ...(activeTab.database ? {database: activeTab.database} : {}),
+                ...(resultSchema ? {schema: resultSchema} : {}),
+                ...(resultDatabase ? {database: resultDatabase} : {}),
             });
 
             if (!columns || columns.length === 0) {
@@ -5469,8 +5504,12 @@ export const Editor = ({commandScopeId}: EditorProps) => {
                 };
             }
 
-            // Ensure pkColumns and autoIncrementColumns are set
-            if (!activeTab.pkColumns || activeTab.pkColumns.length === 0) {
+            // Ensure pkColumns and autoIncrementColumns are set. A console result
+            // gets its key only from the run, which checks what it shows.
+            if (
+                activeTab.type === 'table' &&
+                (!activeTab.pkColumns || activeTab.pkColumns.length === 0)
+            ) {
                 const pks = columns.filter((c) => c.is_pk).map((c) => c.name);
                 if (pks.length > 0) {
                     updates.pkColumns = pks;
@@ -5494,7 +5533,7 @@ export const Editor = ({commandScopeId}: EditorProps) => {
                 updates.nullableColumns = nullable;
             }
 
-            if (!activeTab.columnMetadata) {
+            if (activeTab.type === 'table' && !activeTab.columnMetadata) {
                 updates.columnMetadata = columns;
             }
 
@@ -5513,7 +5552,8 @@ export const Editor = ({commandScopeId}: EditorProps) => {
         updateTab,
         t,
         settings.resultPageSize,
-        activeTabQuerySchema,
+        resultSchema,
+        resultDatabase,
         showAlert,
     ]);
 
@@ -5608,15 +5648,12 @@ export const Editor = ({commandScopeId}: EditorProps) => {
         // Process insertions
         if (pendingInsertions && Object.keys(pendingInsertions).length > 0) {
             try {
-                // Fetch columns for validation. Use the tab's own schema (not the
-                // connection-level activeSchema) so a nested multi-db tab on a
-                // non-default schema validates against the right columns.
-                const tabSchema = activeTabQuerySchema;
+                // Validate against the columns of the table the rows are written to.
                 const columns = await client.call('get_columns', {
                     connectionId: activeConnectionId,
                     tableName: activeTable,
-                    ...(tabSchema ? {schema: tabSchema} : {}),
-                    ...(activeTab?.database ? {database: activeTab.database} : {}),
+                    ...(resultSchema ? {schema: resultSchema} : {}),
+                    ...(resultDatabase ? {database: resultDatabase} : {}),
                 });
 
                 const selectedDisplayIndices = new Set<number>();
@@ -5669,12 +5706,7 @@ export const Editor = ({commandScopeId}: EditorProps) => {
         if (pendingRowUpdates.length === 0 && deletions.length === 0 && insertions.length === 0)
             return;
 
-        const dataChangeScope = getTableDataChangeScope(
-            activeCapabilities,
-            isMultiDb ? activeTabQuerySchema : activeTab?.schema,
-            activeSchema,
-            activeTab?.database,
-        );
+        const dataChangeScope = resultWriteScope;
         if (
             deletions.length > 0 &&
             !(await confirmDeleteImpact(activeTable, deletions, dataChangeScope))
@@ -6006,9 +6038,9 @@ export const Editor = ({commandScopeId}: EditorProps) => {
         runQuery,
         t,
         applyToAll,
-        activeSchema,
-        activeTabQuerySchema,
-        isMultiDb,
+        resultSchema,
+        resultDatabase,
+        resultWriteScope,
         activeCapabilities,
         showAlert,
         rowIdentity,
@@ -7098,13 +7130,13 @@ export const Editor = ({commandScopeId}: EditorProps) => {
             // schema-based multi-db tab (Postgres) carries its own `database`
             // field instead, since `schema` there is a real Postgres schema, not
             // the database name.
-            const targetDatabase =
-                resolveTabQuerySchema(activeTab, isMultiDb, selectedDatabases, activeSchema) ??
-                undefined;
-            const databaseParam = activeTab?.database
-                ? {database: activeTab.database}
-                : isMultiDatabaseCapable(activeCapabilities) && targetDatabase
-                  ? {database: targetDatabase}
+            const scope =
+                activeTab &&
+                resolveResultScope(activeTab, isMultiDb, selectedDatabases, activeSchema);
+            const databaseParam = scope?.database
+                ? {database: scope.database}
+                : isMultiDatabaseCapable(activeCapabilities) && scope?.schema
+                  ? {database: scope.schema}
                   : {};
 
             const generated = await client.call(
@@ -9071,8 +9103,8 @@ export const Editor = ({commandScopeId}: EditorProps) => {
                                                         : undefined
                                                 }
                                                 connectionId={activeConnectionId}
-                                                schema={activeTabQuerySchema}
-                                                database={activeTab.database}
+                                                schema={resultSchema}
+                                                database={resultDatabase}
                                                 onRefresh={handleRefresh}
                                                 onEditingChange={handleEditingChange}
                                                 pendingChanges={activeTab.pendingChanges}
@@ -9168,11 +9200,9 @@ export const Editor = ({commandScopeId}: EditorProps) => {
                                             connectionId={activeConnectionId}
                                             driver={activeDriver}
                                             capabilities={activeCapabilities}
-                                            schema={activeTabQuerySchema}
+                                            schema={resultSchema}
                                             database={
-                                                activeTab?.database ??
-                                                activeDatabaseName ??
-                                                undefined
+                                                resultDatabase ?? activeDatabaseName ?? undefined
                                             }
                                             onClose={() => setActiveFkQuery(null)}
                                             onNavigateToTab={handleForeignKeyNavigate}

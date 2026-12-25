@@ -1,3 +1,4 @@
+import type {Tab} from '@/types/editor';
 import type {DriverCapabilities, PluginManifest} from '@/types/plugins';
 import {uriPassthroughEnabled} from './connectionStringParser';
 
@@ -195,6 +196,24 @@ export function resolveTabQuerySchema(
         return resolveFlatMultiDbTabDatabase(tab, selectedDatabases) ?? activeSchema;
     }
     return tab?.schema ?? activeSchema;
+}
+
+/**
+ * Where a tab's shown result was read from, for whatever reads it again or
+ * follows it up (a page, a count, a full copy, an export). A console may run
+ * its next statement elsewhere by now; a table tab always shows its own table.
+ */
+export function resolveResultScope(
+    tab: TabDatabaseTarget & Pick<Tab, 'type' | 'resultSource'>,
+    isMultiDb: boolean,
+    selectedDatabases: string[],
+    activeSchema: string | null | undefined,
+): {schema?: string; database?: string} {
+    if (tab.type !== 'table' && tab.resultSource) return tab.resultSource;
+    return {
+        schema: resolveTabQuerySchema(tab, isMultiDb, selectedDatabases, activeSchema) ?? undefined,
+        database: tab.database ?? undefined,
+    };
 }
 
 /**

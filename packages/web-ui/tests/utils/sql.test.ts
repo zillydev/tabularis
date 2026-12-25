@@ -199,6 +199,13 @@ describe('sql utils', () => {
         ])('refuses %s', (sql, columns) => {
             expect(relabelsTableColumns(sql, columns, table)).toBe(true);
         });
+
+        it('refuses named columns when two of the table differ only in case', () => {
+            expect(relabelsTableColumns('SELECT "Id" AS id FROM t', ['id'], ['Id', 'id'])).toBe(
+                true,
+            );
+            expect(relabelsTableColumns('SELECT * FROM t', ['Id', 'id'], ['Id', 'id'])).toBe(false);
+        });
     });
 
     describe('extractTableName', () => {

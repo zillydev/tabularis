@@ -130,6 +130,9 @@ export interface Tab {
         | 'plugin-workspace';
     query: string;
     result: QueryResult | null;
+    /** Where `result` was read from. Its edits go there, whatever schema or
+     * database the tab would use for its next statement. */
+    resultSource?: {schema?: string; database?: string};
     error: string;
     executionTime: number | null;
     page: number;

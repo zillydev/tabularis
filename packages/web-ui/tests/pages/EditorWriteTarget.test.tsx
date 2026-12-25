@@ -13,6 +13,7 @@ import type {QueryResult, Tab} from '@/types/editor';
 import {serializePkKey} from '@/utils/dataGrid';
 
 const mocks = vi.hoisted(() => ({
+    grid: {} as {onCopyAllRows: () => Promise<void>},
     showAlert: vi.fn(),
     drivers: {allDrivers: [], installedPlugins: []},
     settings: {settings: {resultPageSize: 100}},
@@ -48,7 +49,12 @@ vi.mock('@/components/layout/CommandPaletteScopeBridge', () => ({
     CommandPaletteScopeBridge: () => null,
 }));
 vi.mock('@/components/ui/SqlEditorWrapper', () => ({SqlEditorWrapper: () => null}));
-vi.mock('@/components/ui/DataGrid', () => ({DataGrid: () => null}));
+vi.mock('@/components/ui/DataGrid', () => ({
+    DataGrid: (props: {onCopyAllRows: () => Promise<void>}) => {
+        Object.assign(mocks.grid, props);
+        return null;
+    },
+}));
 
 const client = {
     call: (command: string, args: Record<string, unknown>) => invoke(command, args),
@@ -176,6 +182,66 @@ describe('what a console result can be saved to', () => {
         await save();
         expect(calls('update_record')).toEqual([]);
         expect(calls('delete_record')).toEqual([]);
+    });
+
+    it('is read-only when the columns of its table cannot be read', async () => {
+        answer({get_columns: () => Promise.reject(new Error('timeout'))});
+        const editor = await run('SELECT id, name FROM categories');
+        expect(editor.tab().activeTable).toBeNull();
+    });
+
+    it.each([
+        ['the table it names', 'shop', 'id', 'categories'],
+        ['another database, after a typed USE', 'archive', 'id', null],
+        ['another column under the name of the key', 'shop', 'parent_id', null],
+    ])('trusts the origin the driver reports: %s', async (_name, schema, column, table) => {
+        const source = (name: string) => ({schema, table: 'categories', column: name});
+        answer({
+            execute_query: () => ({
+                columns: ['id', 'name'],
+                rows: [[1, 'a']],
+                affected_rows: 0,
+                column_sources: [source(column), source('name')],
+            }),
+        });
+        const editor = await run('SELECT id, name FROM categories');
+        expect(editor.tab().activeTable).toBe(table);
+    });
+
+    it('goes to the schema it was read from after another one was clicked', async () => {
+        const editor = await run('SELECT id, name FROM categories');
+        await editor.switchTo(connection({activeSchema: 'archive'}));
+        await editor.update({pendingChanges: renamed});
+        await save();
+        expect(calls('update_record')).toMatchObject([{table: 'categories', schema: 'shop'}]);
+        await act(async () => mocks.grid.onCopyAllRows());
+        const reads = calls('execute_query').map(({schema}) => schema);
+        expect(reads.length).toBeGreaterThan(2);
+        expect(new Set(reads)).toEqual(new Set(['shop']));
+
+        await editor.run('SELECT id, name FROM categories');
+        await editor.update({pendingChanges: renamed});
+        await save();
+        expect(calls('update_record').at(-1)).toMatchObject({schema: 'archive'});
+    });
+
+    it('goes to the database it was read from after another one was picked', async () => {
+        const mysql = connection({
+            activeSchema: null,
+            activeDriver: 'mysql',
+            activeCapabilities: {
+                schemas: false,
+                file_based: false,
+                folder_based: false,
+                sql_dialect: 'mysql',
+            },
+            activeDatabaseName: 'shop',
+            selectedDatabases: ['shop', 'archive'],
+        });
+        const editor = await run('SELECT id, name FROM categories', mysql);
+        await editor.update({schema: 'archive', pendingChanges: renamed});
+        await save();
+        expect(calls('update_record')).toMatchObject([{database: 'shop'}]);
     });
 
     it('does not use the key of the previous statement while the next one loads', async () => {

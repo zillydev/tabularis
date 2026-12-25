@@ -482,6 +482,8 @@ export function relabelsTableColumns(
     if (firstStar === -1 && items.length !== resultColumns.length) return true;
 
     const names = new Set(tableColumns.map((column) => column.toLowerCase()));
+    // Quoted names can differ only in case, which the labels do not settle.
+    if (names.size !== tableColumns.length && items.length !== stars.length) return true;
     return items.some((item, index) => {
         if (isStar(item)) return false;
         // A star stands for any number of columns, so an item after it is

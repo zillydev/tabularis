@@ -256,6 +256,28 @@ export function countTableInstances(sources: readonly (ColumnSource | null)[] | 
     return ids.size;
 }
 
+/**
+ * Whether a result read as one of `table` shows anything else, going by the
+ * column origins the driver reported: another table or schema (after a typed
+ * `USE`, for example), or another value under the name of a table column.
+ */
+export function showsOtherSources(
+    sources: readonly (ColumnSource | null)[],
+    resultColumns: readonly string[],
+    target: {schema?: string; table: string; columns: readonly string[]},
+): boolean {
+    const isSame = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+    const {schema, table, columns} = target;
+    return resultColumns.some((label, index) => {
+        const source = sources[index];
+        const isTableColumn = columns.some((column) => isSame(column, label));
+        if (!source) return isTableColumn;
+        if (!isSame(source.table, table)) return true;
+        if (schema && source.schema && !isSame(source.schema, schema)) return true;
+        return isTableColumn && !isSame(source.column, label);
+    });
+}
+
 function escapeRegExp(text: string): string {
     return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
