@@ -92,3 +92,25 @@ This project is indexed by GitNexus as **tabularis** (24869 symbols, 59001 relat
 | Index, status, clean, wiki CLI commands | `.claude/skills/gitnexus/gitnexus-cli/SKILL.md` |
 
 <!-- gitnexus:end -->
+
+## This fork
+
+A personal fork of [TabularisDB/tabularis](https://github.com/TabularisDB/tabularis), kept as a few commits on top of an upstream release. Keep each change small and in its own commit, and put fork-only text outside this section in files upstream does not have. [FEATURES.md](FEATURES.md) lists what the fork adds. There is no `CLAUDE.md`, because Claude Code skips the parent folder's `AGENTS.md` when a project has one; `.gitnexusrc` stops `gitnexus analyze` from creating it.
+
+| Command | What it does |
+|---|---|
+| `make deps` | Install JS dependencies; a new worktree needs it before `make test` |
+| `make lint` | ESLint, Prettier, the theme token check and the TypeScript type check |
+| `make test` | `make lint`, then the Rust and frontend suites |
+| `make build` | Build the `.app` without installing or launching it, with the updater turned off |
+| `make install` | Build, then replace the app in `/Applications`. Only as the step after the user's "merge" |
+| `make uninstall` | User action only: deletes the app from `/Applications` |
+| `make dev`, `make dev-hot` | User action only: open a visible window on the user's saved connections |
+
+A tab belongs to one window at a time (`src-tauri/src/application/desktop_windows.rs`), because its id names its database session.
+
+## Definition of done
+
+1. Run `make test`. A fix comes with a test that fails without it.
+2. There is no hidden agent copy, so never launch the app: it opens a visible window, reads the user's connections, and hands over to an app that is already running. This includes the `tabularis-run-macos` skill. Cover UI changes with tests under `packages/web-ui/tests/`, and backend changes with Rust tests.
+3. Report what you ran, and list what only the running app can show as unchecked.
