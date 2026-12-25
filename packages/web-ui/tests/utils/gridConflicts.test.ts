@@ -100,6 +100,20 @@ describe('gridConflicts', () => {
             ]);
         });
 
+        it('changes the key last and finds the row by the key it has by then', () => {
+            const steps = planOptimisticRowUpdates(
+                {id: 1, part: 'a'},
+                {id: 1, part: 'a', name: 'Alice'},
+                {id: 2, part: 'b', name: 'Alicia'},
+                columnsMeta,
+            );
+            expect(steps.map(({colName, pkMap}) => [colName, pkMap])).toEqual([
+                ['name', undefined],
+                ['id', undefined],
+                ['part', {id: 2, part: 'a'}],
+            ]);
+        });
+
         it('drops a column from subsequent expectedValues once updated to DEFAULT', () => {
             const steps = planOptimisticRowUpdates(
                 {id: 1},

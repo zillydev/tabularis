@@ -244,6 +244,74 @@ describe('what a console result can be saved to', () => {
         expect(calls('update_record')).toMatchObject([{database: 'shop'}]);
     });
 
+    it('keeps only what failed pending, so saving again repeats nothing', async () => {
+        const insertion = (tempId: string, id: string) => ({
+            [tempId]: {tempId, data: {id, name: 'n'}, displayIndex: 0},
+        });
+        const editor = await run('SELECT id, name FROM categories');
+        answer({
+            insert_record: (args) => {
+                if ((args.data as Args).id === 'taken') throw new Error('duplicate key');
+                return 1;
+            },
+        });
+        await editor.update({
+            pendingInsertions: {...insertion('a', 'free'), ...insertion('b', 'taken')},
+            pendingChanges: renamed,
+        });
+        await save();
+        expect(calls('insert_record')).toHaveLength(2);
+        expect(calls('update_record')).toHaveLength(1);
+        expect(Object.keys(editor.tab().pendingInsertions ?? {})).toEqual(['b']);
+        expect(editor.tab().pendingChanges).toBeUndefined();
+        expect(mocks.showAlert.mock.calls[0][0]).toContain('duplicate key');
+
+        await save();
+        const inserted = calls('insert_record').map(({data}) => (data as Args).id);
+        expect(inserted.filter((id) => id === 'free')).toHaveLength(1);
+    });
+
+    it('sends a new row once when the save is asked for twice', async () => {
+        const editor = await run('SELECT id, name FROM categories');
+        let finish = (_affected: number) => {};
+        answer({insert_record: () => new Promise<number>((resolve) => (finish = resolve))});
+        const row = {tempId: 'a', data: {id: 'new', name: 'n'}, displayIndex: 0};
+        await editor.update({pendingInsertions: {a: row}});
+        await save();
+        await save();
+        expect(calls('insert_record')).toHaveLength(1);
+        await act(async () => finish(1));
+        await settle();
+        expect(editor.tab().pendingInsertions).toBeUndefined();
+    });
+
+    it('keeps only the columns that were not written of a row', async () => {
+        const editor = await run('SELECT id, name FROM categories');
+        answer({
+            update_record: ({colName}) => {
+                if (colName === 'id') throw new Error('duplicate key');
+                return 1;
+            },
+        });
+        const changes = {id: 2, name: 'b'};
+        await editor.update({pendingChanges: {[key]: {pkOriginalValue: {id: 1}, changes}}});
+        await save();
+        expect(editor.tab().pendingChanges?.[key].changes).toEqual({id: 2});
+    });
+
+    it('keeps an edit made while the save runs', async () => {
+        const editor = await run('SELECT id, name FROM categories');
+        let finish = (_affected: number) => {};
+        answer({update_record: () => new Promise<number>((resolve) => (finish = resolve))});
+        await editor.update({pendingChanges: renamed});
+        await save();
+        const later = {[key]: {pkOriginalValue: {id: 1}, changes: {name: 'c'}}};
+        await editor.update({pendingChanges: later});
+        await act(async () => finish(1));
+        await settle();
+        expect(editor.tab().pendingChanges).toEqual(later);
+    });
+
     it('does not use the key of the previous statement while the next one loads', async () => {
         const editor = await run('SELECT id, name FROM categories');
         expect(editor.tab().pkColumns).toEqual(['id']);

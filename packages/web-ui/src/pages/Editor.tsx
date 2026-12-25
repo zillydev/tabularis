@@ -79,6 +79,7 @@ import {
     capturePendingOriginalValueCopies,
     keepPendingOriginalValues,
     mergeConflictOriginals,
+    planOptimisticRowUpdates,
     releasePendingOriginalValue,
     saveGridEditsWithConflictHandling,
     type InspectedServerRow,
@@ -5557,7 +5558,7 @@ export const Editor = ({commandScopeId}: EditorProps) => {
         showAlert,
     ]);
 
-    const handleSubmitChanges = useCallback(async () => {
+    const submitChanges = useCallback(async () => {
         if (!activeTab || (!activeTab.activeTable && !joinEdit) || !activeConnectionId) return;
         // Grid edits would commit outside the tab's transaction: even ones
         // restored by Undo stay staged until the tab is back in auto-commit.
@@ -5758,69 +5759,40 @@ export const Editor = ({commandScopeId}: EditorProps) => {
                     ]
                   : [];
 
-            const promises = [];
-
-            // Deletions
-            if (deletions.length > 0) {
-                if (isKeyless) {
-                    // Every grid row sharing an identity is marked for deletion
-                    // together (pendingDeletions is keyed by the serialized identity),
-                    // but drivers differ in how many duplicates one DELETE removes
-                    // (MySQL appends LIMIT 1, PostgreSQL/SQLite sweep them all).
-                    // Repeat each DELETE until the number of copies the grid showed is
-                    // gone, and surface a clear error when the row no longer matches.
-                    const countByKey = new Map<string, number>();
-                    if (activeTab.result && pkColumns) {
-                        const pkIndices = pkColumns.map((c) =>
-                            activeTab.result!.columns.indexOf(c),
-                        );
-                        if (pkIndices.every((i) => i !== -1)) {
-                            for (const row of activeTab.result.rows) {
-                                const key = serializePkKey(buildPkMap(pkColumns, row, pkIndices));
-                                countByKey.set(key, (countByKey.get(key) ?? 0) + 1);
-                            }
-                        }
+            // Every grid row sharing an identity is marked for deletion together
+            // (pendingDeletions is keyed by the serialized identity), but one
+            // DELETE may remove a single copy (SQLite, MySQL) or all of them.
+            // Repeat it until the number of copies the grid showed is gone.
+            const countByKey = new Map<string, number>();
+            if (isKeyless && deletions.length > 0 && activeTab.result && pkColumns) {
+                const pkIndices = pkColumns.map((c) => activeTab.result!.columns.indexOf(c));
+                if (pkIndices.every((i) => i !== -1)) {
+                    for (const row of activeTab.result.rows) {
+                        const key = serializePkKey(buildPkMap(pkColumns, row, pkIndices));
+                        countByKey.set(key, (countByKey.get(key) ?? 0) + 1);
                     }
-                    promises.push(
-                        ...deletions.map(async (pkMap) => {
-                            let remaining = countByKey.get(serializePkKey(pkMap)) ?? 1;
-                            while (remaining > 0) {
-                                const affected = await client.call('delete_record', {
-                                    connectionId: activeConnectionId,
-                                    table: activeTable,
-                                    pkMap,
-                                    ...dataChangeScope,
-                                });
-                                if (affected === 0) {
-                                    throw new Error(
-                                        t('dataGrid.keylessDeleteNotFound', {
-                                            defaultValue:
-                                                'No row matched the original values while deleting. The table has no primary key and its data may have changed — refresh and retry.',
-                                        }),
-                                    );
-                                }
-                                remaining -= affected;
-                            }
-                        }),
-                    );
-                } else {
-                    promises.push(
-                        ...deletions.map((pkMap) =>
-                            client.call('delete_record', {
-                                connectionId: activeConnectionId,
-                                table: activeTable,
-                                pkMap,
-                                ...dataChangeScope,
-                            }),
-                        ),
-                    );
                 }
             }
-
-            // Insertions
-            if (insertions.length > 0) {
-                promises.push(
-                    ...insertions.map((insertion) =>
+            const deleteRow = async (pkMap: Record<string, unknown>) => {
+                let remaining = countByKey.get(serializePkKey(pkMap)) ?? 1;
+                while (remaining > 0) {
+                    const affected = await client.call('delete_record', {
+                        connectionId: activeConnectionId,
+                        table: activeTable,
+                        pkMap,
+                        ...dataChangeScope,
+                    });
+                    if (affected === 0) return false;
+                    remaining -= affected;
+                }
+                return true;
+            };
+            // Each write commits by itself, so each is settled by itself: only
+            // what failed stays pending, or saving again would repeat the rest.
+            const [deleteOutcomes, insertOutcomes] = await Promise.all([
+                Promise.allSettled(deletions.map(deleteRow)),
+                Promise.allSettled(
+                    insertions.map((insertion) =>
                         client.call('insert_record', {
                             connectionId: activeConnectionId,
                             table: activeTable,
@@ -5828,10 +5800,24 @@ export const Editor = ({commandScopeId}: EditorProps) => {
                             ...dataChangeScope,
                         }),
                     ),
+                ),
+            ]);
+            const doneDeletions = deletions.filter(
+                (_, index) => deleteOutcomes[index].status === 'fulfilled',
+            );
+            const doneInsertions = insertions.filter(
+                (_, index) => insertOutcomes[index].status === 'fulfilled',
+            );
+            const writeErrors = [...deleteOutcomes, ...insertOutcomes].flatMap((outcome) =>
+                outcome.status === 'rejected' ? [toErrorMessage(outcome.reason)] : [],
+            );
+            if (deleteOutcomes.some((o) => o.status === 'fulfilled' && !o.value)) {
+                writeErrors.push(
+                    isKeyless
+                        ? t('dataGrid.keylessDeleteNotFound')
+                        : t('dataGrid.conflict.immediateZeroAffected'),
                 );
             }
-
-            await Promise.all(promises);
 
             const inspectServerRow = async (
                 table: string,
@@ -5864,6 +5850,7 @@ export const Editor = ({commandScopeId}: EditorProps) => {
 
             const batchResult: SaveGridEditsBatchResult = {
                 savedRowKeys: [],
+                partlySavedCells: [],
                 conflicts: [],
                 errors: [],
             };
@@ -5886,6 +5873,7 @@ export const Editor = ({commandScopeId}: EditorProps) => {
                     inspectRow: (pkVal) => inspectServerRow(table, pkVal),
                 });
                 batchResult.savedRowKeys.push(...saved.savedRowKeys);
+                batchResult.partlySavedCells.push(...saved.partlySavedCells);
                 batchResult.conflicts.push(
                     ...(joinEdit
                         ? saved.conflicts.map((conflict) => ({...conflict, table}))
@@ -5900,11 +5888,13 @@ export const Editor = ({commandScopeId}: EditorProps) => {
             const hasKeptEdits =
                 !!joinEdit && joinEdits.some((edit) => !resolveJoinChange(joinEdit, edit));
 
-            // Remove processed changes from state; keep conflicting or errored rows pending
-            let newPendingChanges = {...(pendingChanges || {})};
-            const newPendingDeletions = {...(pendingDeletions || {})};
-            const newPendingInsertions = {...(pendingInsertions || {})};
-            let nextOriginals = tabOriginals;
+            // Remove processed changes from state; keep conflicting or errored rows
+            // pending, and so what was staged while the writes ran.
+            const latestTab = tabsRef.current.find((tab) => tab.id === activeTab.id) ?? activeTab;
+            let newPendingChanges = {...(latestTab.pendingChanges || {})};
+            const newPendingDeletions = {...(latestTab.pendingDeletions || {})};
+            const newPendingInsertions = {...(latestTab.pendingInsertions || {})};
+            let nextOriginals = latestTab.pendingOriginalValues;
 
             if (joinEdit) {
                 // Per saved cell, on every result row that shows its table row
@@ -5927,17 +5917,41 @@ export const Editor = ({commandScopeId}: EditorProps) => {
                 nextOriginals = keepPendingOriginalValues(usedOriginals, newPendingChanges);
             } else {
                 batchResult.savedRowKeys.forEach((rowKey) => {
+                    const saved = pendingChanges?.[rowKey]?.changes ?? {};
+                    const latest = newPendingChanges[rowKey];
+                    const later = Object.entries(latest?.changes ?? {}).filter(
+                        ([colName, value]) => !Object.is(value, saved[colName]),
+                    );
                     delete newPendingChanges[rowKey];
                     nextOriginals = releasePendingOriginalValue(nextOriginals, rowKey);
+                    if (later.length > 0) {
+                        // The save may have changed the row's key.
+                        const pkVal = {...(latest.pkOriginalValue as Record<string, unknown>)};
+                        for (const colName of Object.keys(pkVal)) {
+                            if (colName in saved) pkVal[colName] = saved[colName];
+                        }
+                        newPendingChanges[serializePkKey(pkVal)] = {
+                            pkOriginalValue: pkVal,
+                            changes: Object.fromEntries(later),
+                        };
+                    }
                 });
+                for (const {rowKey, colName} of batchResult.partlySavedCells) {
+                    const pending = newPendingChanges[rowKey];
+                    const saved = pendingChanges?.[rowKey]?.changes[colName];
+                    if (!pending || !Object.is(pending.changes[colName], saved)) continue;
+                    const changes = {...pending.changes};
+                    delete changes[colName];
+                    newPendingChanges[rowKey] = {...pending, changes};
+                }
             }
-            deletions.forEach((d) => {
+            doneDeletions.forEach((d) => {
                 const key = serializePkKey(d as Record<string, unknown>);
                 delete newPendingDeletions[key];
                 delete newPendingChanges[key];
                 nextOriginals = releasePendingOriginalValue(nextOriginals, key);
             });
-            insertions.forEach((i) => delete newPendingInsertions[i.tempId]);
+            doneInsertions.forEach((i) => delete newPendingInsertions[i.tempId]);
 
             // Cleanup empty change objects
             Object.keys(newPendingChanges).forEach((key) => {
@@ -5956,17 +5970,15 @@ export const Editor = ({commandScopeId}: EditorProps) => {
 
             // One alert: a second one would replace the first.
             const notices: string[] = [];
-            if (batchResult.errors.length > 0) {
-                notices.push(
-                    t('dataGrid.updateFailed') +
-                        batchResult.errors.map((err) => err.message).join('; '),
-                );
+            const errors = [...writeErrors, ...batchResult.errors.map((err) => err.message)];
+            if (errors.length > 0) {
+                notices.push(t('dataGrid.updateFailed') + [...new Set(errors)].join('; '));
             }
             if (hasKeptEdits) notices.push(t('editor.joinEditsKept'));
             if (notices.length > 0) {
                 showAlert(notices.join('\n'), {
                     title: t('common.error'),
-                    kind: batchResult.errors.length > 0 ? 'error' : 'warning',
+                    kind: errors.length > 0 ? 'error' : 'warning',
                 });
             }
 
@@ -5994,7 +6006,9 @@ export const Editor = ({commandScopeId}: EditorProps) => {
                     isKeyless,
                     joinModel: joinEdit ?? undefined,
                     savedCount:
-                        batchResult.savedRowKeys.length + deletions.length + insertions.length,
+                        batchResult.savedRowKeys.length +
+                        doneDeletions.length +
+                        doneInsertions.length,
                     conflicts: batchResult.conflicts,
                     busy: false,
                 });
@@ -6052,6 +6066,20 @@ export const Editor = ({commandScopeId}: EditorProps) => {
         gridEditsOutsideTransaction,
         confirmDeleteImpact,
     ]);
+
+    // A second Cmd+S while a save runs would send the same new rows again.
+    const savingTabIdsRef = useRef(new Set<string>());
+    const activeTabIdToSave = activeTab?.id;
+    const handleSubmitChanges = useCallback(async () => {
+        const saving = savingTabIdsRef.current;
+        if (!activeTabIdToSave || saving.has(activeTabIdToSave)) return;
+        saving.add(activeTabIdToSave);
+        try {
+            await submitChanges();
+        } finally {
+            saving.delete(activeTabIdToSave);
+        }
+    }, [activeTabIdToSave, submitChanges]);
 
     const handleResolveGridConflicts = useCallback(
         async (resolutions: Record<string, RowConflictResolution>) => {
@@ -6114,11 +6142,13 @@ export const Editor = ({commandScopeId}: EditorProps) => {
                             ? buildKeylessUpdatePlan(conflict.pkVal, conflict.allChanges).map(
                                   (s) => ({pkMap: s.pkMap, colName: s.colName, newVal: s.newVal}),
                               )
-                            : Object.entries(conflict.allChanges).map(([colName, newVal]) => ({
-                                  pkMap: conflict.pkVal,
-                                  colName,
-                                  newVal,
-                              }));
+                            : planOptimisticRowUpdates(conflict.pkVal, {}, conflict.allChanges).map(
+                                  (s) => ({
+                                      pkMap: s.pkMap ?? conflict.pkVal,
+                                      colName: s.colName,
+                                      newVal: s.newVal,
+                                  }),
+                              );
                         let rowOk = true;
                         for (const step of steps) {
                             const affected = await client.call('update_record', {

@@ -31,6 +31,8 @@ export interface OptimisticUpdateStep {
     colName: string;
     newVal: unknown;
     expectedValues?: Record<string, unknown>;
+    /** The row's key when this step runs, set once an earlier step changed it. */
+    pkMap?: Record<string, unknown>;
 }
 
 export interface PendingRowSaveInput {
@@ -52,6 +54,8 @@ export interface RowSaveError {
 
 export interface SaveGridEditsBatchResult {
     savedRowKeys: string[];
+    /** Cells written in a row whose later columns were not. */
+    partlySavedCells: {rowKey: string; colName: string}[];
     conflicts: RowEditConflict[];
     errors: RowSaveError[];
 }
@@ -343,7 +347,8 @@ function hasOwn(obj: object, key: string): boolean {
 
 /**
  * Builds sequential optimistic `update_record` steps for one row, threading
- * already-written comparable values across multi-column edits in that row.
+ * already-written comparable values across multi-column edits in that row. Key
+ * columns come last, as the other steps still find the row by its loaded key.
  */
 export function planOptimisticRowUpdates(
     pkVal: Record<string, unknown>,
@@ -363,14 +368,24 @@ export function planOptimisticRowUpdates(
     }
 
     const isOpaque = (value: unknown) => value === USE_DEFAULT_SENTINEL;
+    const isKey = (colName: string) => hasPkRecord && hasOwn(pkVal, colName);
     const entries = Object.entries(changes).sort(
-        (a, b) => Number(isOpaque(a[1])) - Number(isOpaque(b[1])),
+        (a, b) =>
+            Number(isKey(a[0])) - Number(isKey(b[0])) ||
+            Number(isOpaque(a[1])) - Number(isOpaque(b[1])),
     );
 
+    let currentKey: Record<string, unknown> | undefined;
     return entries.map(([colName, newVal]) => {
         const expectedValues =
             Object.keys(currentExpected).length > 0 ? {...currentExpected} : undefined;
-        const step: OptimisticUpdateStep = {colName, newVal, expectedValues};
+        const step: OptimisticUpdateStep = {
+            colName,
+            newVal,
+            expectedValues,
+            ...(currentKey ? {pkMap: currentKey} : {}),
+        };
+        if (isKey(colName)) currentKey = {...(currentKey ?? pkVal), [colName]: newVal};
         if (hasOwn(currentExpected, colName)) {
             const colMeta = findColumnMeta(columnsMeta, colName);
             if (isOpaque(newVal) || !isOptimisticComparableValue(newVal, colMeta)) {
@@ -502,6 +517,7 @@ export async function saveGridEditsWithConflictHandling(params: {
     const canSqlInspect = speaksGenericSql(capabilities);
 
     const savedRowKeys: string[] = [];
+    const savedCells: {rowKey: string; colName: string}[] = [];
     const conflicts: RowEditConflict[] = [];
     const errors: RowSaveError[] = [];
 
@@ -567,7 +583,7 @@ export async function saveGridEditsWithConflictHandling(params: {
                       row.changes,
                       columnsMeta,
                   ).map((step) => ({
-                      pkMap: row.pkVal,
+                      pkMap: step.pkMap ?? row.pkVal,
                       colName: step.colName,
                       newVal: step.newVal,
                       expectedValues: step.expectedValues,
@@ -579,6 +595,11 @@ export async function saveGridEditsWithConflictHandling(params: {
                 if (affected === 0) {
                     zeroAffected = true;
                     break;
+                }
+                // The key of a keyless row is made of its values, so what is
+                // left of it would no longer find the row by the pending key.
+                if (!isKeyless && !hasOwn(row.pkVal, step.colName)) {
+                    savedCells.push({rowKey: row.rowKey, colName: step.colName});
                 }
             }
 
@@ -604,5 +625,11 @@ export async function saveGridEditsWithConflictHandling(params: {
         }
     }
 
-    return {savedRowKeys, conflicts, errors};
+    const savedRows = new Set(savedRowKeys);
+    return {
+        savedRowKeys,
+        partlySavedCells: savedCells.filter(({rowKey}) => !savedRows.has(rowKey)),
+        conflicts,
+        errors,
+    };
 }
