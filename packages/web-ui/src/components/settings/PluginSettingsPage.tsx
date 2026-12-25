@@ -3,6 +3,7 @@ import {useTranslation} from 'react-i18next';
 import {choosePlatformServerPath} from '@/platform/dialogs';
 import {FolderOpen, Check, RotateCcw, ExternalLink, Loader2} from 'lucide-react';
 import {useSettings} from '@/hooks/useSettings';
+import {useConfirmDisconnect} from '@/hooks/useConfirmDisconnect';
 import {useDatabase} from '@/hooks/useDatabase';
 import {useDrivers} from '@/hooks/useDrivers';
 import {useConnectionCatalogue} from '@/hooks/useConnectionCatalogue';
@@ -68,6 +69,7 @@ function PluginSettingsForm({pluginId, manifest}: PluginSettingsFormProps) {
     const {t} = useTranslation();
     const {settings, updateSetting} = useSettings();
     const {openConnectionIds, connectionDataMap, disconnect} = useDatabase();
+    const confirmDisconnect = useConfirmDisconnect();
     const {allDrivers, installedPlugins, refresh: refreshDrivers} = useDrivers();
     const {registry: catalogueRegistry} = useConnectionCatalogue();
     const client = useTabularisClient();
@@ -179,7 +181,10 @@ function PluginSettingsForm({pluginId, manifest}: PluginSettingsFormProps) {
                     connectionDataMap,
                     [pluginId],
                 );
-                await Promise.all(toDisconnect.map((connectionId) => disconnect(connectionId)));
+                // One kept open takes the settings when it connects again.
+                for (const connectionId of toDisconnect) {
+                    if (await confirmDisconnect(connectionId)) await disconnect(connectionId);
+                }
             } else if (isRunning) {
                 try {
                     await client.call('disable_plugin', {pluginId});
@@ -212,6 +217,7 @@ function PluginSettingsForm({pluginId, manifest}: PluginSettingsFormProps) {
         isBuiltin,
         openConnectionIds,
         connectionDataMap,
+        confirmDisconnect,
         disconnect,
     ]);
 

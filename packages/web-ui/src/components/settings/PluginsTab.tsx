@@ -45,6 +45,7 @@ import {useTabularisClient} from '@/hooks/useTabularisClient';
 import {toErrorMessage} from '@/utils/errors';
 import {usePlatformCapabilities} from '@/hooks/usePlatformCapabilities';
 import {useSearchParams} from 'react-router-dom';
+import {useConfirmDisconnect} from '@/hooks/useConfirmDisconnect';
 import {useDatabase} from '@/hooks/useDatabase';
 import {PluginCard, PLUGIN_ICON_BUTTON_CLASS} from '@/components/plugins/PluginCard';
 import {getPluginVersionState} from '@/utils/pluginVersions';
@@ -671,6 +672,7 @@ export function PluginsTab({onOpenPluginSettings, onPluginsChanged}: PluginsTabP
         [registryPlugins],
     );
     const {openConnectionIds, connectionDataMap, disconnect, connections} = useDatabase();
+    const confirmDisconnect = useConfirmDisconnect();
 
     const [installingPluginId, setInstallingPluginId] = useState<string | null>(null);
     const [finishingPluginId, setFinishingPluginId] = useState<string | null>(null);
@@ -1013,7 +1015,10 @@ export function PluginsTab({onOpenPluginSettings, onPluginsChanged}: PluginsTabP
                             connectionDataMap,
                             [pluginId],
                         );
-                        await Promise.all(toDisconnect.map((id) => disconnect(id)));
+                        for (const id of toDisconnect) {
+                            if (!(await confirmDisconnect(id))) return;
+                            await disconnect(id);
+                        }
                         await client.call('uninstall_plugin', {pluginId});
                         markRemoved('driver', pluginId);
                         const currentSettings = settingsRef.current;
@@ -1058,6 +1063,7 @@ export function PluginsTab({onOpenPluginSettings, onPluginsChanged}: PluginsTabP
         [
             openConnectionIds,
             connectionDataMap,
+            confirmDisconnect,
             disconnect,
             installedPlugins,
             aiProviders,
