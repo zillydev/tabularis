@@ -24,6 +24,8 @@ vi.mock('../../../src/hooks/useDrivers', () => ({
     useDrivers: () => ({allDrivers: [{id: 'postgres', name: 'PostgreSQL'}]}),
 }));
 vi.mock('../../../src/utils/driverUI', () => ({getConnectionIcon: () => null}));
+const guardWrite = vi.hoisted(() => vi.fn(async () => true));
+vi.mock('../../../src/hooks/useProductionGuard', () => ({useProductionGuard: () => guardWrite}));
 const sessionHost = vi.hoisted(() => ({open: vi.fn()}));
 vi.mock('../../../src/platform/visualExplainSessions', () => ({
     getVisualExplainSessionHost: () => sessionHost,
@@ -223,6 +225,18 @@ describe('VisualExplainModal legacy execution', () => {
             schema: undefined,
             database: undefined,
         });
+    });
+
+    it('does not analyze a write the production prompt declined', async () => {
+        guardWrite.mockResolvedValueOnce(false);
+        render(<VisualExplainModal {...defaults} query="DELETE FROM widgets" />);
+        await settle();
+        fireEvent.click(screen.getByRole('checkbox'));
+        await act(async () => {
+            fireEvent.click(screen.getByRole('button', {name: 'editor.visualExplain.rerun'}));
+        });
+        expect(guardWrite).toHaveBeenCalledWith('connection-1', 'DELETE FROM widgets');
+        expect(mockInvoke.mock.calls.map(([, args]) => args)).toMatchObject([{analyze: false}]);
     });
 
     it('only records an Analyze change until explicit rerun', async () => {

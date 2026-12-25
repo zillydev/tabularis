@@ -45,7 +45,7 @@ export function SqlCellExplain({
         setSelectedNodeId,
         runExplain,
     } = useExplainPlan();
-    const {sourceKey, analyze, setAnalyze, isDml} = useExplainAnalyze({
+    const {sourceKey, analyze, setAnalyze, isDml, confirmRun} = useExplainAnalyze({
         connectionId,
         query,
         schema,
@@ -57,12 +57,12 @@ export function SqlCellExplain({
     const canRun = canExplain && !!query.trim() && !!connectionId && !queryError;
 
     const explain = useCallback(
-        (useAnalyze: boolean) => {
-            if (!canRun) return;
+        async (useAnalyze: boolean) => {
+            if (!canRun || !(await confirmRun(useAnalyze))) return;
             setRequestedSource(sourceKey);
-            return runExplain({connectionId, query, analyze: useAnalyze, schema});
+            await runExplain({connectionId, query, analyze: useAnalyze, schema});
         },
-        [canRun, sourceKey, runExplain, connectionId, query, schema],
+        [canRun, confirmRun, sourceKey, runExplain, connectionId, query, schema],
     );
 
     useEffect(() => {

@@ -1,6 +1,9 @@
 import {act, renderHook} from '@testing-library/react';
-import {describe, expect, it} from 'vitest';
+import {describe, expect, it, vi} from 'vitest';
 import {useExplainAnalyze} from '@/hooks/useExplainAnalyze';
+
+const guardWrite = vi.hoisted(() => vi.fn(async () => false));
+vi.mock('@/hooks/useProductionGuard', () => ({useProductionGuard: () => guardWrite}));
 
 const sourceKeyOf = (source: {connectionId: string; query: string; schema?: string | null}) =>
     renderHook(() => useExplainAnalyze(source)).result.current.sourceKey;
@@ -34,6 +37,14 @@ describe('useExplainAnalyze', () => {
             const base = {connectionId: 'connection-1', query: 'SELECT 1', schema: 'analytics'};
             expect(sourceKeyOf({...base, ...change})).not.toBe(sourceKeyOf(base));
         });
+    });
+
+    it('passes an analyzed statement through the production guard', async () => {
+        const {result} = renderHook(() => useExplainAnalyze({...source, query: writes[2]}));
+        await expect(result.current.confirmRun(false)).resolves.toBe(true);
+        expect(guardWrite).not.toHaveBeenCalled();
+        await expect(result.current.confirmRun(true)).resolves.toBe(false);
+        expect(guardWrite).toHaveBeenCalledWith('connection-1', writes[2]);
     });
 
     it('defaults to off and reports a plain query', () => {

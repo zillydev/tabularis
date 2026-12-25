@@ -59,7 +59,7 @@ export const VisualExplainModal = ({
         invalidate,
     } = useExplainPlan();
 
-    const {analyze, setAnalyze, isDml} = useExplainAnalyze({
+    const {analyze, setAnalyze, isDml, confirmRun} = useExplainAnalyze({
         connectionId,
         query,
         schema,
@@ -248,9 +248,10 @@ export const VisualExplainModal = ({
 
                     {!hasExternalPlan && (
                         <button
-                            onClick={() =>
-                                runExplain({connectionId, query, analyze, schema, database})
-                            }
+                            onClick={async () => {
+                                if (!(await confirmRun(analyze))) return;
+                                await runExplain({connectionId, query, analyze, schema, database});
+                            }}
                             disabled={isLoading || !query.trim() || !connectionId}
                             className="flex items-center gap-1.5 px-4 py-2 bg-accent-success hover:bg-accent-success/90 disabled:opacity-50 text-on-accent-success rounded-lg text-sm font-medium transition-colors"
                         >

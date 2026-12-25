@@ -29,6 +29,9 @@ vi.mock('../../../src/hooks/useDrivers', () => ({
     useDrivers: () => ({allDrivers: []}),
 }));
 vi.mock('../../../src/utils/driverUI', () => ({getConnectionIcon: () => null}));
+vi.mock('../../../src/hooks/useProductionGuard', () => ({
+    useProductionGuard: () => async () => true,
+}));
 // Keep the real execution hook, modal and resize handle; replace only the heavy view.
 vi.mock('../../../src/components/explain/VisualExplainView', () => ({
     VisualExplainView: (props: VisualExplainViewProps) => (

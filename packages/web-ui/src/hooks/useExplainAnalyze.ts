@@ -1,5 +1,6 @@
 import {useCallback, useState} from 'react';
 import {isDataModifyingQuery} from '@/utils/sql';
+import {useProductionGuard} from './useProductionGuard';
 
 interface UseExplainAnalyzeOptions {
     connectionId: string;
@@ -33,5 +34,12 @@ export function useExplainAnalyze({
         [sourceKey],
     );
 
-    return {sourceKey, analyze, setAnalyze, isDml};
+    const guardWrite = useProductionGuard();
+    /** Whether the plan may run: an analyzed write is a write like any other. */
+    const confirmRun = useCallback(
+        async (withAnalyze: boolean) => !withAnalyze || guardWrite(connectionId, query),
+        [guardWrite, connectionId, query],
+    );
+
+    return {sourceKey, analyze, setAnalyze, isDml, confirmRun};
 }
