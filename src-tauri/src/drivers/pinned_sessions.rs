@@ -21,6 +21,50 @@ use tokio::sync::{mpsc, watch, Mutex, OwnedMutexGuard};
 use crate::drivers::driver_trait::BatchProgressFn;
 use crate::models::BatchStatementResult;
 
+/// Why a run that ends with its transaction open fails when it has no tab.
+pub const NO_TAB_FOR_TRANSACTION: &str = "The transaction was rolled back: it was still open at \
+     the end of the run, and nothing here can keep it for the next one. Run BEGIN and COMMIT \
+     together.";
+
+/// What a query leaves behind on its connection for whoever uses it next.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SessionEffect {
+    None,
+    /// It only prepares the session for later statements: a setting, a
+    /// temporary table.
+    Setting,
+    /// It may leave something behind besides the work it does (`CALL`).
+    Unknown,
+}
+
+impl SessionEffect {
+    /// The effect of a query that holds several statements.
+    pub fn of_all(effects: impl IntoIterator<Item = Self>) -> Self {
+        effects
+            .into_iter()
+            .reduce(|all, one| if all == one { all } else { Self::Unknown })
+            .unwrap_or(Self::None)
+    }
+}
+
+/// Whether a connection that ran `query` must not go back to the pool.
+pub fn changes_session(query: &str, effect: fn(&str) -> SessionEffect) -> bool {
+    effect(query) != SessionEffect::None
+}
+
+/// Whether a run holds nothing but settings, and so does nothing at all.
+pub fn only_prepares_session(queries: &[String], effect: fn(&str) -> SessionEffect) -> bool {
+    queries
+        .iter()
+        .all(|query| effect(query) == SessionEffect::Setting)
+}
+
+/// Why a run of settings alone fails: the next run may get another
+/// connection, so they would silently not apply to it.
+pub const SETTING_HAS_NO_EFFECT: &str = "This only lasts for the run it is in, so on its own it \
+     has no effect. Run it together with the statements it is for, or put it in the connection's \
+     startup script.";
+
 /// Tells a batch task that its caller was dropped: the user pressed Stop.
 pub struct Stop(watch::Receiver<()>);
 

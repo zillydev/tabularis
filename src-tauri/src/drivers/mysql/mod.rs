@@ -1981,15 +1981,9 @@ pub async fn execute_query(
     page: u32,
     schema: Option<&str>,
 ) -> Result<QueryResult, String> {
-    let mut run = acquire_mysql_conn(params, schema).await?;
-    // `exec_on_mysql_conn` runs the user's SQL verbatim (no literal inlining),
-    // so it only needs to know whether to use the text protocol.
-    let text = TextProto::protocol_only(force_text_protocol(params));
-    let outcome = run
-        .exec_within_query_timeout(params, query, limit, page, text)
-        .await?;
-    run.release();
-    outcome
+    tab_session::execute_query_in_session(params, query, limit, page, schema, None)
+        .await
+        .map(|(result, _)| result)
 }
 
 /// Runs one statement inside `START TRANSACTION READ ONLY` and always rolls
@@ -2040,24 +2034,9 @@ pub async fn execute_batch(
     schema: Option<&str>,
     on_progress: Option<&crate::drivers::driver_trait::BatchProgressFn>,
 ) -> Result<Vec<crate::models::BatchStatementResult>, String> {
-    let mut run = acquire_mysql_conn(params, schema).await?;
-    // See `execute_query`: statements run verbatim, so only the protocol flag
-    // is needed here, not the literal-escaping mode.
-    let text = TextProto::protocol_only(force_text_protocol(params));
-    let mut results = Vec::with_capacity(queries.len());
-    for (idx, q) in queries.iter().enumerate() {
-        let start = std::time::Instant::now();
-        let outcome = run
-            .exec_within_query_timeout(params, q, limit, page, text)
-            .await?;
-        let res = crate::models::BatchStatementResult::from_outcome(start, outcome);
-        if let Some(cb) = on_progress {
-            cb(idx, &res);
-        }
-        results.push(res);
-    }
-    run.release();
-    Ok(results)
+    tab_session::execute_batch_in_session(params, queries, limit, page, schema, None, on_progress)
+        .await
+        .map(|(results, _)| results)
 }
 
 /// Runs `queries` in one transaction on one connection. At the first failure

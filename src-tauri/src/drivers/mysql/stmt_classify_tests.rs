@@ -1,6 +1,59 @@
 use super::stmt_classify::{
-    find_first_top_level_object_keyword, is_single_statement, is_text_protocol_stmt,
+    find_first_top_level_object_keyword, is_single_statement, is_text_protocol_stmt, session_effect,
 };
+use crate::drivers::pinned_sessions::SessionEffect;
+
+#[test]
+fn a_session_change_is_told_from_other_settings() {
+    for sql in [
+        "SET@@foreign_key_checks=0",
+        "SET GLOBAL a = 1, SESSION b = 2",
+        "SET GLOBAL a = 1, @@sql_mode = ''",
+        "CREATE TEMPORARY TABLE users (id INT)",
+        "create or\nreplace temporary table users (id int)",
+        "USE staging",
+        "use`staging`;",
+        "# note\nSET sql_mode = ''",
+        "/* a; b */ USE staging",
+        "-- step 1; relax\nSET sql_mode = ''; SET @a = 1",
+        "SET SESSION foreign_key_checks = 0",
+        "SET @@session.time_zone = '+00:00'",
+        "SET NAMES latin1",
+        "SET autocommit=0",
+        "SET @skip_audit = 1",
+    ] {
+        assert_eq!(session_effect(sql), SessionEffect::Setting, "{sql}");
+    }
+    for sql in [
+        "CALL refresh()",
+        "/*!40014 SET @OLD=@@FOREIGN_KEY_CHECKS, FOREIGN_KEY_CHECKS=0 */",
+        "-- /*!40101 SET NAMES utf8 */\nDELETE FROM t",
+        "SET @a = next_number()",
+        "SELECT @a := 1",
+        "SELECT id INTO @a FROM t",
+        "SELECT GET_LOCK('x', 1)",
+        "FLUSH TABLES t WITH READ LOCK",
+        "XA START 'x'",
+        "DROP DATABASE app; CREATE DATABASE app",
+        "USE staging; DELETE FROM users",
+    ] {
+        assert_eq!(session_effect(sql), SessionEffect::Unknown, "{sql}");
+    }
+    for sql in [
+        "",
+        "-- only a note; nothing else",
+        "SET GLOBAL a = 1, b = 2",
+        "SET GLOBAL\n max_connections = 10",
+        "CREATE TABLE temporary_users (id INT)",
+        "SET PASSWORD = 'x'",
+        "SET STATEMENT max_statement_time = 1 FOR SELECT 1",
+        "SELECT * FROM t USE INDEX (a)",
+        "(SELECT 1) UNION (SELECT 2)",
+        "UPDATE t SET a = '; USE staging'",
+    ] {
+        assert_eq!(session_effect(sql), SessionEffect::None, "{sql}");
+    }
+}
 
 #[test]
 fn find_first_top_level_object_keyword_skips_current_user_parentheses() {

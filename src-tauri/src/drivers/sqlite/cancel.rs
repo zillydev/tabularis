@@ -8,10 +8,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+use once_cell::sync::Lazy;
 use sqlx::pool::PoolConnection;
 use sqlx::{Sqlite, SqliteConnection};
 
+use crate::drivers::driver_trait::SqlDialect;
+use crate::drivers::pinned_sessions::{changes_session, SessionEffect};
 use crate::models::{ConnectionParams, QueryResult};
+use crate::table_sql::{statements_without_comments, SqlScanRules};
 
 use super::exec_on_sqlite_conn;
 
@@ -32,6 +36,98 @@ pub(super) fn is_stopped(error: &str) -> bool {
     error.starts_with(STOPPED_PREFIX)
 }
 
+/// Pragmas that take a value and still leave the connection as it was: they
+/// read something, or change the database file.
+const OTHER_PRAGMAS: &[&str] = &[
+    "application_id",
+    "foreign_key_check",
+    "foreign_key_list",
+    "incremental_vacuum",
+    "index_info",
+    "index_list",
+    "index_xinfo",
+    "integrity_check",
+    "optimize",
+    "quick_check",
+    "table_info",
+    "table_list",
+    "table_xinfo",
+    "user_version",
+    "wal_checkpoint",
+];
+
+static SCAN_RULES: Lazy<SqlScanRules> = Lazy::new(|| SqlScanRules::preset(SqlDialect::Sqlite));
+
+/// What a query leaves behind on its connection, see [`SessionEffect`].
+/// Only statements known to leave nothing count as such.
+pub(super) fn session_effect(query: &str) -> SessionEffect {
+    SessionEffect::of_all(
+        statements_without_comments(query, &SCAN_RULES)
+            .iter()
+            .map(|statement| statement_effect(&statement.trim().to_ascii_lowercase())),
+    )
+}
+
+fn statement_effect(statement: &str) -> SessionEffect {
+    let keyword_end = statement
+        .find(|c: char| !c.is_ascii_alphabetic())
+        .unwrap_or(statement.len());
+    let (keyword, rest) = statement.split_at(keyword_end);
+    match keyword {
+        "create" if creates_temporary(rest) => SessionEffect::Setting,
+        "attach" | "detach" => SessionEffect::Setting,
+        "pragma" => pragma_effect(rest),
+        "select" | "with" | "values" | "insert" | "replace" | "update" | "delete" | "create"
+        | "alter" | "drop" | "begin" | "commit" | "end" | "rollback" | "savepoint" | "release"
+        | "explain" | "reindex" | "analyze" | "vacuum" => SessionEffect::None,
+        _ => SessionEffect::Unknown,
+    }
+}
+
+/// Whether the object after `create` is a temporary one, which hides a real
+/// one of the same name: `temp table users`, `table "temp" . users`.
+fn creates_temporary(rest: &str) -> bool {
+    // The name comes before the columns and the query.
+    let header: Vec<&str> = rest
+        .split('(')
+        .next()
+        .unwrap_or_default()
+        .split_ascii_whitespace()
+        .take_while(|word| !matches!(*word, "as" | "on" | "begin"))
+        .collect();
+    let rest = header.join(" ");
+    let name_end = rest.find('.').unwrap_or(rest.len());
+    let is_temporary = |word: &str| {
+        let word = word.trim_matches(['"', '`', '[', ']', '\'']);
+        matches!(word, "temp" | "temporary")
+    };
+    rest.split_ascii_whitespace()
+        .next()
+        .is_some_and(is_temporary)
+        || (name_end < rest.len()
+            && rest[..name_end]
+                .split_ascii_whitespace()
+                .next_back()
+                .is_some_and(is_temporary))
+}
+
+/// A pragma without a value only reads the setting.
+fn pragma_effect(rest: &str) -> SessionEffect {
+    let Some((name, _)) = rest.split_once(['=', '(']) else {
+        return SessionEffect::None;
+    };
+    let name = name.rsplit('.').next().unwrap_or(name).trim();
+    let name = name.trim_matches(['"', '`', '[', ']', '\'']);
+    match name {
+        _ if OTHER_PRAGMAS.contains(&name) => SessionEffect::None,
+        // They can take effect at once, or stay in the file (WAL).
+        "locking_mode" | "journal_mode" | "auto_vacuum" | "page_size" | "encoding" => {
+            SessionEffect::Unknown
+        }
+        _ => SessionEffect::Setting,
+    }
+}
+
 /// A pooled connection a run is using, with a progress handler that stops the
 /// running statement once asked.
 ///
@@ -42,6 +138,8 @@ pub(super) fn is_stopped(error: &str) -> bool {
 pub(super) struct InFlight {
     conn: Option<PoolConnection<Sqlite>>,
     stop: Arc<AtomicBool>,
+    /// Closed instead of pooled: the next borrower must not get its settings.
+    changed_session: bool,
 }
 
 impl InFlight {
@@ -55,6 +153,7 @@ impl InFlight {
         Ok(Self {
             conn: Some(conn),
             stop,
+            changed_session: false,
         })
     }
 
@@ -83,8 +182,13 @@ impl InFlight {
     }
 
     /// Removes the progress handler and returns the connection to the pool.
-    /// If the handler can't be removed, the connection is closed instead.
+    /// If the handler can't be removed, or the run changed the session, the
+    /// connection is closed instead.
     pub(super) async fn release(mut self) {
+        if self.changed_session {
+            self.detach();
+            return;
+        }
         let Some(mut conn) = self.conn.take() else {
             return;
         };
@@ -114,6 +218,7 @@ impl InFlight {
         limit: Option<u32>,
         page: u32,
     ) -> Result<Result<QueryResult, String>, String> {
+        self.changed_session |= changes_session(query, session_effect);
         let stop = Arc::clone(&self.stop);
         let Some(timeout) = crate::pool_manager::query_timeout(params) else {
             return Ok(exec_on_sqlite_conn(self.conn(), query, limit, page).await);
@@ -168,7 +273,58 @@ fn is_interrupted(error: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::is_interrupted;
+    use super::{changes_session, is_interrupted, session_effect, SessionEffect};
+    use crate::drivers::pinned_sessions::only_prepares_session;
+
+    #[test]
+    fn only_setting_a_session_pragma_changes_the_session() {
+        let changes_session = |query| changes_session(query, session_effect);
+        for query in [
+            "PRAGMA foreign_keys = OFF",
+            "-- off\npragma foreign_keys=0;",
+            "PRAGMA main.\"writable_schema\"(1)",
+            "DELETE FROM t; PRAGMA foreign_keys = OFF",
+            "CREATE TEMP TABLE users (id)",
+            "CREATE TABLE \"temp\" . users AS SELECT 1",
+            "-- step 1; relax\nPRAGMA foreign_keys=OFF",
+            "PRAGMA/* x */foreign_keys /* y */ = OFF",
+            "PRAGMA busy_timeout = 1",
+            "ATTACH 'other.db' AS other",
+            "PRAGMA locking_mode = EXCLUSIVE",
+        ] {
+            assert!(changes_session(query), "{query}");
+        }
+        for query in ["PRAGMA locking_mode = NORMAL", "PRAGMA journal_mode = OFF"] {
+            assert_eq!(session_effect(query), SessionEffect::Unknown, "{query}");
+        }
+        for query in [
+            "PRAGMA foreign_keys",
+            "PRAGMA table_info(foreign_keys)",
+            "CREATE VIEW hot AS SELECT temp.id FROM readings temp",
+            "PRAGMA journal_mode",
+            "PRAGMA user_version = 3",
+            "CREATE TABLE main.temp (id, x DEFAULT 1.5)",
+            "-- PRAGMA foreign_keys = OFF; note",
+            "SELECT 'PRAGMA foreign_keys = OFF'",
+        ] {
+            assert!(!changes_session(query), "{query}");
+        }
+    }
+
+    #[test]
+    fn a_run_with_any_other_statement_does_more_than_prepare() {
+        let only_prepares = |queries: &[&str]| {
+            let queries: Vec<String> = queries.iter().map(|q| q.to_string()).collect();
+            only_prepares_session(&queries, session_effect)
+        };
+        let (off, on) = ("PRAGMA foreign_keys = OFF", "PRAGMA foreign_keys = ON;");
+        assert!(only_prepares(&[off]));
+        assert!(only_prepares(&[off, on]));
+        assert!(!only_prepares(&[off, "DELETE FROM t", on]));
+        assert!(!only_prepares(&[
+            "PRAGMA foreign_keys = OFF; DELETE FROM t"
+        ]));
+    }
 
     #[test]
     fn recognises_only_the_interrupt_code() {

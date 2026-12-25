@@ -15,9 +15,16 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::net::IpAddr;
 use std::panic::AssertUnwindSafe;
+use std::sync::Arc;
+use tabularis_lib::application::database_transfers::{import_database, ImportSource};
 use tabularis_lib::drivers::mysql;
+use tabularis_lib::drivers::registry::register_driver;
 use tabularis_lib::models::{ConnectionParams, DatabaseSelection};
 use tabularis_lib::pool_manager::close_pool;
+use tabularis_lib::runtime::{
+    events::NoopRuntimeEvents, paths::FixedRuntimePaths, secrets::RuntimeSecrets,
+    state::ApplicationState, RuntimeContext,
+};
 
 fn required_env(suffix: &str) -> String {
     let key = format!("TABULARIS_TEST_MYSQL{suffix}");
@@ -89,6 +96,147 @@ async fn rows(params: &ConnectionParams, sql: &str) -> Vec<Vec<Value>> {
         .rows
 }
 
+/// What another client sees, so only committed data.
+async fn committed(params: &ConnectionParams, sql: &str) -> i64 {
+    let options = MySqlConnectOptions::new()
+        .host(params.host.as_deref().unwrap())
+        .port(params.port.unwrap())
+        .username(params.username.as_deref().unwrap())
+        .password(params.password.as_deref().unwrap())
+        .database(params.database.primary())
+        .ssl_mode(MySqlSslMode::Required);
+    let mut connection = MySqlConnection::connect_with(&options).await.unwrap();
+    sqlx::query_scalar(sql)
+        .fetch_one(&mut connection)
+        .await
+        .unwrap()
+}
+
+/// Saves more cells than the pool keeps connections for.
+async fn save_many(params: &ConnectionParams) {
+    for value in 1..=12 {
+        let key = row(&[("id", json!(1))]);
+        mysql::update_record(params, "users", &key, "n", json!(value), 1024)
+            .await
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable MySQL/MariaDB server"]
+async fn a_typed_setting_does_not_reach_later_saves() {
+    let schema = "CREATE TABLE users (id INT PRIMARY KEY, n INT); INSERT INTO users VALUES (1, 0)";
+    with_database(schema, |params| async move {
+        let other = format!("{}_staging", params.database.primary());
+        for sql in [
+            format!("CREATE DATABASE {other}"),
+            format!("CREATE TABLE {other}.users (id INT PRIMARY KEY, n INT)"),
+            format!("INSERT INTO {other}.users VALUES (1, 0)"),
+        ] {
+            mysql::execute_query(&params, &sql, None, 1, None)
+                .await
+                .unwrap();
+        }
+        let script = [
+            format!("USE {other}"),
+            "SET autocommit = 0".to_string(),
+            "SELECT n FROM users".to_string(),
+            "COMMIT".to_string(),
+        ];
+        let results = mysql::execute_batch(&params, &script, None, 1, None, None)
+            .await
+            .unwrap();
+        assert!(results.iter().all(|result| result.error.is_none()));
+        for alone in [&script[0], &script[1]] {
+            let error = mysql::execute_query(&params, alone, None, 1, None)
+                .await
+                .unwrap_err();
+            assert!(error.contains("on its own"), "{error}");
+        }
+
+        save_many(&params).await;
+        assert_eq!(committed(&params, "SELECT n FROM users").await, 12);
+        let staging = format!("SELECT n FROM {other}.users");
+        assert_eq!(committed(&params, &staging).await, 0);
+        mysql::execute_query(&params, &format!("DROP DATABASE {other}"), None, 1, None)
+            .await
+            .unwrap();
+    })
+    .await;
+}
+
+struct NoSecrets;
+
+impl RuntimeSecrets for NoSecrets {
+    fn get(&self, _account: &str) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+    fn set(&self, _account: &str, _value: &str) -> Result<(), String> {
+        Ok(())
+    }
+    fn delete(&self, _account: &str) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+/// A runtime whose saved connection `mysql` is this server.
+async fn saved_connection(params: &ConnectionParams) -> (RuntimeContext, tempfile::TempDir) {
+    register_driver(mysql::MysqlDriver::new()).await;
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = RuntimeContext::new(
+        Arc::new(FixedRuntimePaths::new(dir.path().into(), dir.path().into())),
+        Arc::new(NoopRuntimeEvents),
+        Arc::new(NoSecrets),
+    );
+    let connections = json!({"groups": [], "connections": [
+        {"id": "mysql", "name": "mysql", "params": params}
+    ]});
+    std::fs::write(
+        runtime.paths.connections_file(),
+        serde_json::to_string(&connections).unwrap(),
+    )
+    .unwrap();
+    (runtime, dir)
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable MySQL/MariaDB server"]
+async fn saves_after_a_failed_import_are_committed() {
+    let schema = "CREATE TABLE users (id INT PRIMARY KEY, n INT); INSERT INTO users VALUES (1, 0)";
+    with_database(schema, |params| async move {
+        let (runtime, dir) = saved_connection(&params).await;
+        let file = dir.path().join("dump.sql");
+        std::fs::write(
+            &file,
+            "CREATE TABLE copy (id INT);\nINSERT INTO nowhere VALUES (1);\n",
+        )
+        .unwrap();
+        let state = ApplicationState::default();
+        let error = import_database(
+            &runtime,
+            &state.dump_cancellation,
+            None,
+            "mysql".to_string(),
+            ImportSource::ServerPath(file),
+            None,
+            None,
+            false,
+        )
+        .await
+        .unwrap_err();
+        assert!(error.contains("already replaced"), "{error}");
+
+        let params = ConnectionParams {
+            connection_id: Some("mysql".to_string()),
+            ..params
+        };
+        save_many(&params).await;
+        assert_eq!(committed(&params, "SELECT n FROM users").await, 12);
+        close_pool(&params).await;
+    })
+    .await;
+}
+
 /// MySQL compares text with a number as doubles, which hold 53 bits.
 #[tokio::test]
 #[ignore = "requires a disposable MySQL/MariaDB server"]
@@ -119,18 +267,15 @@ async fn a_long_number_as_key_hits_its_own_row() {
                 ["1234567890123456790", "new"]
             ]
         );
-        assert_eq!(
-            mysql::delete_record(&params, "messages", &key).await,
-            Ok(1)
-        );
+        assert_eq!(mysql::delete_record(&params, "messages", &key).await, Ok(1));
         assert_eq!(rows(&params, all).await.len(), 2);
 
-        for (id, left) in [("18446744073709551615", "acd"), ("9223372036854775806", "ad")] {
+        for (id, left) in [
+            ("18446744073709551615", "acd"),
+            ("9223372036854775806", "ad"),
+        ] {
             let key = row(&[("id", json!(id))]);
-            assert_eq!(
-                mysql::delete_record(&params, "counters", &key).await,
-                Ok(1)
-            );
+            assert_eq!(mysql::delete_record(&params, "counters", &key).await, Ok(1));
             let bodies = rows(&params, "SELECT body FROM counters ORDER BY body").await;
             let bodies: String = bodies.iter().map(|row| row[0].as_str().unwrap()).collect();
             assert_eq!(bodies, left);

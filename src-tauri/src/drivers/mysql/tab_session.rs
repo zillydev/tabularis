@@ -19,10 +19,12 @@ use sqlx::Executor as _;
 use tokio::sync::{mpsc, OwnedMutexGuard};
 
 use super::cancel::{InFlight, CANCEL_GRACE};
+use super::stmt_classify::session_effect;
 use super::{acquire_mysql_conn, force_text_protocol, TextProto};
 use crate::drivers::driver_trait::{BatchProgressFn, QuerySession};
 use crate::drivers::pinned_sessions::{
-    check_pinned_database, run_batch_task, PinnedConnection, PinnedSessions, Stop,
+    check_pinned_database, only_prepares_session, run_batch_task, PinnedConnection, PinnedSessions,
+    Stop, NO_TAB_FOR_TRANSACTION, SETTING_HAS_NO_EFFECT,
 };
 use crate::models::{BatchStatementResult, ConnectionParams, QueryResult};
 
@@ -243,6 +245,11 @@ fn run_database<'a>(params: &'a ConnectionParams, schema: Option<&'a str>) -> &'
     schema.unwrap_or_else(|| params.database.primary())
 }
 
+fn is_read(query: &str) -> bool {
+    let dialect = Some(crate::drivers::driver_trait::SqlDialect::Mysql);
+    crate::ai_activity::classify_query_kind_for_dialect(query, dialect) == "select"
+}
+
 /// What every statement of a batch runs with.
 #[derive(Clone, Copy)]
 struct Statement<'a> {
@@ -334,6 +341,7 @@ impl Batch {
         };
         let mut in_transaction = Some(conn.run.conn().in_transaction());
         let mut ran = 0;
+        let mut failed = false;
         for query in &self.queries {
             if self.manual_commit {
                 conn.start_manual_commit().await?;
@@ -343,15 +351,29 @@ impl Batch {
                 break;
             }
             let start = Instant::now();
-            let outcome = conn.run_statement(&statement, query, stop).await?;
+            let mut outcome = conn.run_statement(&statement, query, stop).await?;
             in_transaction = conn.in_transaction_after(outcome.is_ok()).await;
+            ran += 1;
+            let is_last = ran == self.queries.len();
+            if is_last
+                && in_transaction == Some(false)
+                && only_prepares_session(&self.queries, session_effect)
+            {
+                outcome = outcome.and(Err(SETTING_HAS_NO_EFFECT.to_string()));
+            }
+            failed |= outcome.is_err();
             // After a Stop nobody is left to read it.
             let _ = results.send(BatchStatementResult::from_outcome(start, outcome));
-            ran += 1;
             // The connection no longer answers: the rest cannot run on it.
             if in_transaction.is_none() {
                 break;
             }
+        }
+        // Without a tab the transaction is rolled back once the run is settled.
+        // With autocommit off by a startup script even a read opens one.
+        let loses_work = conn.baseline_autocommit || !self.queries.iter().all(|q| is_read(q));
+        if in_transaction == Some(true) && self.session_id.is_none() && !failed && loses_work {
+            return Err(NO_TAB_FOR_TRANSACTION.to_string());
         }
         Ok((in_transaction, ran))
     }

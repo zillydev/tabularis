@@ -12,7 +12,7 @@ use crate::table_transfer::TableTransferRequest;
 use flate2::read::MultiGzDecoder;
 use futures::TryStreamExt;
 use serde::{Deserialize, Serialize};
-use sqlx::Row;
+use sqlx::{Connection as _, Row};
 use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, BufWriter, Read, Write};
@@ -1171,7 +1171,11 @@ async fn execute_import(
     match driver {
         "mysql" => {
             let pool = get_mysql_pool(params).await?;
-            let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
+            // Taken out of the pool for good: however the import ends, a later
+            // save must not get a connection with these settings.
+            let conn = pool.acquire().await.map_err(|error| error.to_string())?;
+            let mut conn = conn.detach();
+            let mut tx = conn.begin().await.map_err(|error| error.to_string())?;
             for statement in [
                 "SET FOREIGN_KEY_CHECKS=0",
                 "SET UNIQUE_CHECKS=0",
@@ -1187,26 +1191,25 @@ async fn execute_import(
                 sqlx::query(&statement)
                     .execute(&mut *tx)
                     .await
-                    .map_err(|error| statement_error(executed, error, &statement))?;
+                    .map_err(|error| {
+                        format!(
+                            "{}\nMySQL commits at every DROP and CREATE TABLE, so the tables \
+                             before this statement are already replaced.",
+                            statement_error(executed, error, &statement)
+                        )
+                    })?;
                 executed += 1;
                 emit_import_interval(runtime, session_id, connection_id, executed);
-            }
-            for statement in [
-                "SET FOREIGN_KEY_CHECKS=1",
-                "SET UNIQUE_CHECKS=1",
-                "SET AUTOCOMMIT=1",
-            ] {
-                sqlx::query(statement)
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(|error| error.to_string())?;
             }
             tx.commit().await.map_err(|error| error.to_string())?;
             emit_import_complete(runtime, session_id, connection_id, executed);
         }
         "sqlite" => {
             let pool = get_sqlite_pool(params).await?;
-            let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
+            // As for MySQL: the file may set pragmas.
+            let conn = pool.acquire().await.map_err(|error| error.to_string())?;
+            let mut conn = conn.detach();
+            let mut tx = conn.begin().await.map_err(|error| error.to_string())?;
             let mut executed = 0;
             while let Some(statement) = stream.next_statement()? {
                 sqlx::query(&statement)

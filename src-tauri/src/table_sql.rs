@@ -12,6 +12,7 @@ use std::io::BufRead;
 
 use serde::{Deserialize, Serialize};
 
+use crate::drivers::driver_trait::SqlDialect;
 use crate::drivers::sql_syntax::{LiteralStyle, QuoteEscape, QuoteKind, SqlSyntax};
 use crate::dump_utils::DumpDialect;
 
@@ -518,7 +519,30 @@ impl SqlScanRules {
         // Literals the host renders with backslash escapes must read back
         // the same way, even where the quote rule itself only doubles.
         let backslash_literals = dialect.string_escape != LiteralStyle::Standard;
-        let mut quotes = syntax
+        let mut rules = Self::of_syntax(syntax, backslash_literals);
+        // The identifier quote the dump writes is always a quote, also for a
+        // plugin whose syntax doesn't list it.
+        let identifier = dialect.identifier_quote.clone();
+        if !identifier.is_empty() && !rules.quotes.iter().any(|quote| quote.open == identifier) {
+            let close = if identifier == "[" {
+                "]".to_string()
+            } else {
+                identifier.clone()
+            };
+            rules.quotes.push(ScanQuote {
+                open: identifier,
+                close,
+                string: false,
+                doubled: true,
+                backslash: false,
+            });
+            rules.sort_quotes();
+        }
+        rules
+    }
+
+    fn of_syntax(syntax: &SqlSyntax, backslash_literals: bool) -> Self {
+        let quotes = syntax
             .quotes
             .iter()
             .filter(|rule| !rule.open.is_empty() && !rule.close.is_empty())
@@ -534,26 +558,7 @@ impl SqlScanRules {
                 }
             })
             .collect::<Vec<_>>();
-        // The identifier quote the dump writes is always a quote, also for a
-        // plugin whose syntax doesn't list it.
-        let identifier = dialect.identifier_quote.clone();
-        if !identifier.is_empty() && !quotes.iter().any(|quote| quote.open == identifier) {
-            let close = if identifier == "[" {
-                "]".to_string()
-            } else {
-                identifier.clone()
-            };
-            quotes.push(ScanQuote {
-                open: identifier,
-                close,
-                string: false,
-                doubled: true,
-                backslash: false,
-            });
-        }
-        // Longer openers first, so `$$`-like or multi-character quotes win.
-        quotes.sort_by_key(|quote| std::cmp::Reverse(quote.open.len()));
-        Self {
+        let mut rules = Self {
             quotes,
             triple_quoted_strings: syntax.triple_quoted_strings,
             hash_comments: syntax.hash_comments,
@@ -561,8 +566,47 @@ impl SqlScanRules {
             nested_block_comments: syntax.nested_block_comments,
             dollar_quoting: syntax.dollar_quoting,
             e_strings: syntax.e_strings,
+        };
+        rules.sort_quotes();
+        rules
+    }
+
+    /// Longer openers first, so `$$`-like or multi-character quotes win.
+    fn sort_quotes(&mut self) {
+        self.quotes
+            .sort_by_key(|quote| std::cmp::Reverse(quote.open.len()));
+    }
+
+    /// The rules of a built-in driver's dialect.
+    pub fn preset(dialect: SqlDialect) -> Self {
+        Self::of_syntax(&SqlSyntax::preset(Some(dialect)), false)
+    }
+}
+
+/// The statements of `sql` with a space for each comment. A `;` inside a
+/// routine's body splits too.
+pub fn statements_without_comments(sql: &str, rules: &SqlScanRules) -> Vec<String> {
+    let mut scanner = Scanner::new(rules);
+    let mut statements = vec![String::new()];
+    let mut at = 0;
+    while at < sql.len() {
+        let (len, code) = scanner.step(sql, at);
+        let text = &sql[at..at + len];
+        at += len;
+        if code == Some(';') {
+            statements.push(String::new());
+            continue;
+        }
+        let ends_comment = text == "*/" && scanner.in_code();
+        let current = statements.last_mut().expect("starts with one");
+        match scanner.state {
+            ScanState::LineComment | ScanState::BlockComment(_) => {}
+            _ if ends_comment && code.is_none() => current.push(' '),
+            _ => current.push_str(text),
         }
     }
+    statements.retain(|statement| !statement.trim().is_empty());
+    statements
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

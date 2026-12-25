@@ -13,10 +13,11 @@ use sqlx::{Executor as _, SqliteConnection};
 use tokio::sync::{mpsc, OwnedMutexGuard};
 
 use super::acquire_sqlite_run;
-use super::cancel::{is_stopped, InFlight, CANCEL_GRACE};
+use super::cancel::{is_stopped, session_effect, InFlight, CANCEL_GRACE};
 use crate::drivers::driver_trait::{BatchProgressFn, QuerySession};
 use crate::drivers::pinned_sessions::{
-    check_pinned_database, run_batch_task, PinnedConnection, PinnedSessions, Stop,
+    check_pinned_database, only_prepares_session, run_batch_task, PinnedConnection, PinnedSessions,
+    Stop, NO_TAB_FOR_TRANSACTION, SETTING_HAS_NO_EFFECT,
 };
 use crate::models::{BatchStatementResult, ConnectionParams, QueryResult};
 
@@ -27,8 +28,6 @@ type Slot = crate::drivers::pinned_sessions::Slot<InFlight>;
 const NOT_RUN_STOPPED: &str = "Not run: an earlier statement was stopped by the query timeout";
 const NOT_RUN_ROLLED_BACK: &str = "Not run: SQLite rolled back the transaction";
 const ROLLED_BACK: &str = "SQLite rolled back the whole transaction.";
-const NO_TAB_FOR_TRANSACTION: &str = "The transaction was rolled back: it was still open at the \
-     end of the run, and nothing here can keep it for the next one. Run BEGIN and COMMIT together.";
 
 impl PinnedConnection for InFlight {
     async fn discard(mut self) {
@@ -146,7 +145,7 @@ impl Batch {
         state: &mut TransactionState,
     ) -> Result<(), String> {
         let mut not_run: Option<&str> = None;
-        for query in &self.queries {
+        for (index, query) in self.queries.iter().enumerate() {
             if stop.requested() {
                 break;
             }
@@ -170,6 +169,13 @@ impl Batch {
                             } else {
                                 error
                             })
+                        }
+                        Ok(_)
+                            if index + 1 == self.queries.len()
+                                && !state.open
+                                && only_prepares_session(&self.queries, session_effect) =>
+                        {
+                            Err(SETTING_HAS_NO_EFFECT.to_string())
                         }
                         ok => ok,
                     }

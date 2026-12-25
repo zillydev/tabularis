@@ -541,10 +541,9 @@ async fn an_interrupted_export_keeps_the_tab_s_transaction() {
 #[ignore = "requires an explicitly configured disposable local MySQL/MariaDB server with TLS"]
 async fn a_typed_autocommit_setting_does_not_outlast_its_statement() {
     with_fixture(|mut fixture| async move {
-        let (_, open) = run(&fixture, "SET autocommit = 0", auto("auto-typed-off"))
+        run(&fixture, "SET autocommit = 0", auto("auto-typed-off"))
             .await
-            .unwrap();
-        assert!(!open, "no transaction yet, so the connection goes back");
+            .expect_err("the next run would commit all the same");
         for id in 10..15 {
             let insert = format!("INSERT INTO items VALUES ({id})");
             mysql::execute_query(&fixture.params, &insert, None, 1, None)
@@ -554,13 +553,13 @@ async fn a_typed_autocommit_setting_does_not_outlast_its_statement() {
         assert_eq!(
             fixture.committed_rows().await,
             5,
-            "the pool got it back with autocommit on"
+            "no other run gets the setting"
         );
 
         let tab = "manual-typed-on";
         run(&fixture, "SET autocommit = 1", manual(tab))
             .await
-            .unwrap();
+            .expect_err("the tab stays in Manual commit");
         let (_, open) = run(&fixture, "INSERT INTO items VALUES (1)", manual(tab))
             .await
             .unwrap();
@@ -577,10 +576,12 @@ async fn a_typed_autocommit_setting_does_not_outlast_its_statement() {
 async fn commit_ends_the_transaction_whatever_the_completion_type() {
     with_fixture(|mut fixture| async move {
         let tab = "manual-chain";
-        run(&fixture, "SET SESSION completion_type = CHAIN", manual(tab))
-            .await
-            .unwrap();
-        run(&fixture, "INSERT INTO items VALUES (1)", manual(tab))
+        let queries = [
+            "SET SESSION completion_type = CHAIN".to_string(),
+            "INSERT INTO items VALUES (1)".to_string(),
+        ];
+        let params = &fixture.params;
+        tab_session::execute_batch_in_session(params, &queries, None, 1, None, manual(tab), None)
             .await
             .unwrap();
 

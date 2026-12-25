@@ -9,8 +9,10 @@ use sqlx::{
     Column as _, Connection as _, Executor as _, MySql, MySqlConnection, Pool, Row as _, Type,
 };
 
+use crate::drivers::pinned_sessions::changes_session;
 use crate::models::{ConnectionParams, QueryResult};
 
+use super::stmt_classify::session_effect;
 use super::{exec_on_mysql_conn, TextProto};
 
 #[cfg(test)]
@@ -38,6 +40,8 @@ pub(super) const CANCEL_GRACE: Duration = Duration::from_secs(5);
 pub(super) struct InFlight {
     conn: Option<PoolConnection<MySql>>,
     killer: Killer,
+    /// Closed instead of pooled: the next borrower must not get its settings.
+    changed_session: bool,
 }
 
 impl InFlight {
@@ -51,6 +55,7 @@ impl InFlight {
                 pool: pool.clone(),
                 announced_id,
             },
+            changed_session: false,
         }
     }
 
@@ -64,8 +69,14 @@ impl InFlight {
         self.killer.clone()
     }
 
+    /// Returns the connection to the pool, or closes it when the run changed
+    /// the session (`USE`, `SET sql_mode`).
     pub(super) fn release(mut self) {
-        drop(self.conn.take());
+        if self.changed_session {
+            self.detach();
+        } else {
+            drop(self.conn.take());
+        }
     }
 
     /// Closes this connection immediately without returning it to the pool.
@@ -90,6 +101,7 @@ impl InFlight {
         page: u32,
         text: TextProto,
     ) -> Result<Result<QueryResult, String>, String> {
+        self.changed_session |= changes_session(query, session_effect);
         let killer = self.killer.clone();
         let run = exec_on_mysql_conn(self.conn(), query, limit, page, text);
         within_query_timeout(params, killer, run).await

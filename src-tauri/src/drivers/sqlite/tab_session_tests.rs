@@ -176,7 +176,6 @@ async fn the_commit_and_rollback_buttons_end_the_transaction() {
 async fn a_refused_commit_keeps_the_transaction() {
     let mut db = Fixture::new().await;
     let tab = tab();
-    db.run(&tab, "PRAGMA foreign_keys = ON").await.unwrap();
     db.observer
         .execute(
             "CREATE TABLE child (item INTEGER REFERENCES items(id) DEFERRABLE INITIALLY DEFERRED)",
@@ -212,6 +211,27 @@ async fn a_script_without_a_tab_leaves_no_transaction_in_the_pool() {
             .unwrap();
     }
     assert_eq!(db.committed_rows().await, 9);
+}
+
+/// A setting left behind would change what later grid saves do.
+#[tokio::test]
+async fn a_pragma_lasts_for_its_run_and_is_refused_on_its_own() {
+    let db = Fixture::new().await;
+    let tab = tab();
+    let (errors, _) = db
+        .script(Some(&tab), &["PRAGMA foreign_keys = OFF", "SELECT 1"])
+        .await;
+    assert_eq!(errors, [None, None]);
+    let error = db.run(&tab, "PRAGMA foreign_keys = OFF").await.unwrap_err();
+    assert_eq!(error, SETTING_HAS_NO_EFFECT);
+
+    for _ in 0..6 {
+        let setting =
+            crate::drivers::sqlite::execute_query(&db.params, "PRAGMA foreign_keys", None, 1)
+                .await
+                .unwrap();
+        assert_eq!(setting.rows, [[serde_json::json!(1)]]);
+    }
 }
 
 #[tokio::test]

@@ -1,7 +1,9 @@
 use once_cell::sync::Lazy;
 
 use crate::drivers::driver_trait::SqlDialect;
+use crate::drivers::pinned_sessions::SessionEffect;
 use crate::drivers::sql_syntax::SqlSyntax;
+use crate::table_sql::{statements_without_comments, SqlScanRules};
 
 /// Whether the MySQL driver's resolved syntax reads `#` as a line comment
 /// (it does), so a leading `# note` line is skipped like `-- note`.
@@ -21,6 +23,118 @@ pub(super) fn is_single_statement(query: &str) -> bool {
     !query
         .trim_end_matches(|c: char| c == ';' || c.is_whitespace())
         .contains(';')
+}
+
+static SCAN_RULES: Lazy<SqlScanRules> = Lazy::new(|| SqlScanRules::preset(SqlDialect::Mysql));
+
+/// What a query leaves behind on its connection, see [`SessionEffect`].
+/// Only statements known to leave nothing count as such.
+pub(super) fn session_effect(query: &str) -> SessionEffect {
+    // The server executes the content of these comments.
+    if query.contains("/*!") || query.contains("/*M!") {
+        return SessionEffect::Unknown;
+    }
+    SessionEffect::of_all(
+        statements_without_comments(query, &SCAN_RULES)
+            .iter()
+            .map(|statement| statement_effect(&statement.trim().to_ascii_uppercase())),
+    )
+}
+
+fn statement_effect(statement: &str) -> SessionEffect {
+    let keyword_end = statement
+        .find(|c: char| !c.is_ascii_alphabetic())
+        .unwrap_or(statement.len());
+    let (keyword, rest) = statement.split_at(keyword_end);
+    let mut words = rest.split_ascii_whitespace();
+    match keyword {
+        "USE" => SessionEffect::Setting,
+        "SET" => set_effect(rest.trim_start()),
+        // A temporary table hides a real one of the same name.
+        "CREATE" => match (words.next(), words.next(), words.next()) {
+            (Some("TEMPORARY"), ..) | (Some("OR"), Some("REPLACE"), Some("TEMPORARY")) => {
+                SessionEffect::Setting
+            }
+            _ => SessionEffect::None,
+        },
+        "" | "SELECT" | "WITH" | "TABLE" | "VALUES" | "INSERT" | "REPLACE" | "UPDATE"
+        | "DELETE" | "DO" => {
+            let assigns_variable =
+                rest.contains(":=") || (rest.contains("INTO") && rest.contains('@'));
+            if assigns_variable || rest.contains("GET_LOCK") {
+                SessionEffect::Unknown
+            } else {
+                SessionEffect::None
+            }
+        }
+        // Without the database it was in, a connection has none.
+        "DROP" if matches!(words.next(), Some("DATABASE" | "SCHEMA")) => SessionEffect::Unknown,
+        "ALTER" | "DROP" | "TRUNCATE" | "RENAME" | "SHOW" | "DESCRIBE" | "DESC" | "EXPLAIN"
+        | "ANALYZE" | "OPTIMIZE" | "CHECK" | "BEGIN" | "START" | "COMMIT" | "ROLLBACK"
+        | "SAVEPOINT" | "RELEASE" | "GRANT" | "REVOKE" | "KILL" => SessionEffect::None,
+        _ => SessionEffect::Unknown,
+    }
+}
+
+/// The effect of `SET` with these uppercased assignments. A global setting, a
+/// password and, with MariaDB, `SET STATEMENT … FOR` leave nothing behind.
+fn set_effect(assignments: &str) -> SessionEffect {
+    let first_word = |text: &str| {
+        text.split(|c: char| c.is_ascii_whitespace() || c == '=')
+            .next()
+            .unwrap_or_default()
+            .to_string()
+    };
+    if matches!(
+        first_word(assignments).as_str(),
+        "PASSWORD" | "STATEMENT" | "DEFAULT"
+    ) {
+        return SessionEffect::None;
+    }
+    let mut is_global = false;
+    let sets_session = top_level_parts(assignments).iter().any(|part| {
+        let part = part.trim_start();
+        if part.starts_with('@') {
+            return !part.starts_with("@@GLOBAL.") && !part.starts_with("@@PERSIST");
+        }
+        // A scope word also covers the assignments after it.
+        match first_word(part).as_str() {
+            "GLOBAL" | "PERSIST" | "PERSIST_ONLY" => is_global = true,
+            "SESSION" | "LOCAL" => is_global = false,
+            _ => {}
+        }
+        !is_global
+    });
+    match (sets_session, assignments.contains('(')) {
+        (false, _) => SessionEffect::None,
+        (true, false) => SessionEffect::Setting,
+        // The value may come from a function that does more.
+        (true, true) => SessionEffect::Unknown,
+    }
+}
+
+/// `text` split at the commas outside quotes and parentheses.
+fn top_level_parts(text: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut quote = None;
+    let mut depth = 0usize;
+    let mut start = 0;
+    for (at, c) in text.char_indices() {
+        match (quote, c) {
+            (Some(open), _) if c == open => quote = None,
+            (Some(_), _) => {}
+            (None, '\'' | '"' | '`') => quote = Some(c),
+            (None, '(') => depth += 1,
+            (None, ')') => depth = depth.saturating_sub(1),
+            (None, ',') if depth == 0 => {
+                parts.push(&text[start..at]);
+                start = at + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(&text[start..]);
+    parts
 }
 
 /// For `CREATE [OR REPLACE] DEFINER = …` and `ALTER DEFINER = …`

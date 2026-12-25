@@ -206,6 +206,9 @@ pub(crate) enum ColumnRead {
     Quoted,
 }
 
+/// For the `mysql` client. The app's own connections always use it.
+const SET_NAMES: &str = "SET NAMES utf8mb4";
+
 /// How each exported column of a built-in driver is read. Plugins render
 /// their own values (`render_insert_statements`), so they read every column
 /// as is.
@@ -728,7 +731,7 @@ async fn write_table_export(
     if driver == "mysql" {
         // The `mysql` client reads a file in its own default character set,
         // which may not be UTF-8; mysqldump starts the same way.
-        writeln!(body, "SET NAMES utf8mb4;\n").map_err(io)?;
+        writeln!(body, "{SET_NAMES};\n").map_err(io)?;
     }
     writeln!(body, "{}", section_marker(SECTION_STRUCTURE)).map_err(io)?;
     writeln!(body, "{structure}\n").map_err(io)?;
@@ -1291,7 +1294,7 @@ async fn run_table_import(
                 progress.emit(executed, format!("Importing {section}"), false);
             }
             TableSqlItem::Statement { sql, line } => {
-                if section == SECTION_STRUCTURE && !plan.run_structure {
+                if section == SECTION_STRUCTURE && !plan.run_structure || sql == SET_NAMES {
                     continue;
                 }
                 if section == SECTION_STRUCTURE && !created_table.is_armed() {
