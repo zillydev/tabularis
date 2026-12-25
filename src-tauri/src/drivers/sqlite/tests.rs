@@ -258,6 +258,32 @@ async fn test_get_indexes_includes_expression_indexes() {
 }
 
 #[tokio::test]
+async fn a_failed_view_edit_keeps_the_view_and_its_triggers() {
+    let (params, _file) = setup_test_db().await;
+    create_view(&params, "people", "SELECT name FROM users")
+        .await
+        .unwrap();
+    let trigger = "CREATE TRIGGER add_person INSTEAD OF INSERT ON people \
+         BEGIN INSERT INTO users (name) VALUES (new.name); END";
+    super::create_trigger(&params, trigger).await.unwrap();
+    let before = get_view_definition(&params, "people").await.unwrap();
+
+    for broken in ["SELEC name FROM users", "SELECT nothing FROM users"] {
+        alter_view(&params, "people", broken).await.unwrap_err();
+        assert_eq!(
+            get_view_definition(&params, "people").await.unwrap(),
+            before
+        );
+        assert_eq!(super::get_triggers(&params).await.unwrap().len(), 1);
+    }
+
+    alter_view(&params, "people", "SELECT name, id FROM users")
+        .await
+        .unwrap();
+    assert_eq!(super::get_triggers(&params).await.unwrap().len(), 1);
+}
+
+#[tokio::test]
 async fn test_view_lifecycle() {
     let (params, _file) = setup_test_db().await;
 

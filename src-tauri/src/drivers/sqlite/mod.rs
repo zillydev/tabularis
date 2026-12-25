@@ -1222,21 +1222,47 @@ pub async fn alter_view(
     definition: &str,
 ) -> Result<(), String> {
     let pool = get_sqlite_pool(params).await?;
-    // SQLite does not support ALTER VIEW, so we must drop and recreate
+    // SQLite does not support ALTER VIEW, so we must drop and recreate. An
+    // error rolls back, and the drop takes the view's triggers with it.
+    let mut tx = pool
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(|e| e.to_string())?;
+    let triggers: Vec<String> = sqlx::query_scalar(
+        "SELECT sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = ?1 COLLATE NOCASE",
+    )
+    .bind(view_name)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(|e| e.to_string())?;
+
     let escaped_name = escape_identifier(view_name);
     let drop_query = format!("DROP VIEW IF EXISTS \"{}\"", escaped_name);
     sqlx::query(&drop_query)
-        .execute(&pool)
+        .execute(&mut *tx)
         .await
         .map_err(|e| format!("Failed to drop view: {}", e))?;
 
     let create_query = format!("CREATE VIEW \"{}\" AS {}", escaped_name, definition);
     sqlx::query(&create_query)
-        .execute(&pool)
+        .execute(&mut *tx)
         .await
         .map_err(|e| format!("Failed to create view: {}", e))?;
+    // Reads nothing, but resolves the tables and columns, which CREATE VIEW
+    // leaves to the first use.
+    let check = format!("SELECT * FROM \"{}\" LIMIT 0", escaped_name);
+    sqlx::query(&check)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| format!("The new view does not work, so the old one was kept: {}", e))?;
+    for trigger in triggers {
+        sqlx::query(&trigger)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| format!("Failed to restore a trigger of the view: {}", e))?;
+    }
 
-    Ok(())
+    tx.commit().await.map_err(|e| e.to_string())
 }
 
 pub async fn drop_view(params: &ConnectionParams, view_name: &str) -> Result<(), String> {
