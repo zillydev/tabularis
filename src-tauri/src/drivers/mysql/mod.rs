@@ -10,6 +10,7 @@ mod multi_result;
 mod routines;
 mod row_identity;
 mod sessions;
+mod single_row;
 mod stmt_classify;
 pub mod tab_session;
 mod users;
@@ -993,21 +994,8 @@ async fn mysql_fetch_one_with_pk(
     let text = resolve_text_proto(&pool, params).await?;
     let col_types = get_where_column_types(&pool, text, table, pk_map, None, false).await?;
     let pairs = build_mysql_pk_where(pk_map, &col_types.float_columns)?;
-    let mut first = true;
     let mut qb3 = sqlx::QueryBuilder::<sqlx::MySql>::new(format!("{} WHERE ", select_from));
-    for (col, val) in &pairs {
-        if !first {
-            qb3.push(" AND ");
-        }
-        push_pk_condition(
-            &mut qb3,
-            col,
-            val,
-            text,
-            col_types.decimal_columns.get(col).copied(),
-        )?;
-        first = false;
-    }
+    push_pk_conditions(&mut qb3, &pairs, text, &col_types)?;
     if text.enabled {
         use sqlx::Executor;
         pool.fetch_one(sqlx::raw_sql(&qb3.into_sql()))
@@ -1033,31 +1021,32 @@ async fn mysql_execute_with_pk(
     let text = resolve_text_proto(&pool, params).await?;
     let col_types = get_where_column_types(&pool, text, table, pk_map, None, false).await?;
     let pairs = build_mysql_pk_where(pk_map, &col_types.float_columns)?;
-    let mut qb = sqlx::QueryBuilder::<sqlx::MySql>::new(format!("{} WHERE ", prefix));
-    let mut first = true;
-    for (col, val) in &pairs {
-        if !first {
+    let qb = sqlx::QueryBuilder::<sqlx::MySql>::new(prefix);
+    single_row::execute_on_one_row(params, &pool, text, table, qb, |qb| {
+        push_pk_conditions(qb, &pairs, text, &col_types)
+    })
+    .await
+}
+
+fn push_pk_conditions(
+    qb: &mut sqlx::QueryBuilder<'_, sqlx::MySql>,
+    pairs: &[(String, serde_json::Value)],
+    text: TextProto,
+    col_types: &row_identity::WhereColumnTypes,
+) -> Result<(), String> {
+    for (index, (col, val)) in pairs.iter().enumerate() {
+        if index > 0 {
             qb.push(" AND ");
         }
         push_pk_condition(
-            &mut qb,
+            qb,
             col,
             val,
             text,
             col_types.decimal_columns.get(col).copied(),
         )?;
-        first = false;
     }
-    // With a real primary key the WHERE already matches at most one row; for
-    // keyless tables (all-columns identity) LIMIT 1 keeps duplicate rows from
-    // being swept by the same statement.
-    qb.push(" LIMIT 1");
-    let result = if text.enabled {
-        exec_stmt(&pool, text, &qb.into_sql()).await?
-    } else {
-        qb.build().execute(&pool).await.map_err(|e| e.to_string())?
-    };
-    Ok(result.rows_affected())
+    Ok(())
 }
 
 pub async fn delete_record(
@@ -1224,36 +1213,15 @@ pub async fn update_record_with_expected(
 
     push_mysql_update_value(&mut qb, &new_val, text, max_blob_size)?;
 
-    qb.push(" WHERE ");
-    let mut first = true;
-    for (col, val) in &pk_pairs {
-        if !first {
+    single_row::execute_on_one_row(params, &pool, text, table, qb, |qb| {
+        push_pk_conditions(qb, &pk_pairs, text, &col_types)?;
+        for (col, val) in &expected_pairs {
             qb.push(" AND ");
+            push_expected_condition(qb, col, val, text, &col_types)?;
         }
-        push_pk_condition(
-            &mut qb,
-            col,
-            val,
-            text,
-            col_types.decimal_columns.get(col).copied(),
-        )?;
-        first = false;
-    }
-    for (col, val) in &expected_pairs {
-        qb.push(" AND ");
-        push_expected_condition(&mut qb, col, val, text, &col_types)?;
-    }
-    // With a real primary key the WHERE already matches at most one row; for
-    // keyless tables (all-columns identity) LIMIT 1 keeps duplicate rows from
-    // being swept by the same statement.
-    qb.push(" LIMIT 1");
-
-    let result = if text.enabled {
-        exec_stmt(&pool, text, &qb.into_sql()).await?
-    } else {
-        qb.build().execute(&pool).await.map_err(|e| e.to_string())?
-    };
-    Ok(result.rows_affected())
+        Ok(())
+    })
+    .await
 }
 
 pub async fn insert_record(

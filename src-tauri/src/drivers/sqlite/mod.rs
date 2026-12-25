@@ -5,6 +5,7 @@ pub mod types;
 
 mod cancel;
 mod explain;
+mod single_row;
 
 #[cfg(test)]
 mod tests;
@@ -528,13 +529,8 @@ pub async fn delete_record(
     pk_map: &HashMap<String, serde_json::Value>,
 ) -> Result<u64, String> {
     let pool = get_sqlite_pool(params).await?;
-    let mut qb = sqlx::QueryBuilder::<sqlx::Sqlite>::new(format!(
-        "DELETE FROM \"{}\" WHERE ",
-        escape_identifier(table)
-    ));
-    sqlite_push_pk_where(&mut qb, pk_map)?;
-    let result = qb.build().execute(&pool).await.map_err(|e| e.to_string())?;
-    Ok(result.rows_affected())
+    let qb = sqlx::QueryBuilder::new(format!("DELETE FROM \"{}\"", escape_identifier(table)));
+    single_row::execute_on_one_row(&pool, table, qb, |qb| sqlite_push_pk_where(qb, pk_map)).await
 }
 
 pub async fn update_record(
@@ -611,14 +607,14 @@ pub async fn update_record_with_expected(
         _ => return Err("Unsupported Value type".into()),
     }
 
-    qb.push(" WHERE ");
-    sqlite_push_pk_where(&mut qb, pk_map)?;
-    if let Some(expected) = expected_values {
-        sqlite_push_expected_where(&mut qb, pk_map, expected)?;
-    }
-
-    let result = qb.build().execute(&pool).await.map_err(|e| e.to_string())?;
-    Ok(result.rows_affected())
+    single_row::execute_on_one_row(&pool, table, qb, |qb| {
+        sqlite_push_pk_where(qb, pk_map)?;
+        match expected_values {
+            Some(expected) => sqlite_push_expected_where(qb, pk_map, expected),
+            None => Ok(()),
+        }
+    })
+    .await
 }
 
 pub async fn insert_record(

@@ -7,6 +7,10 @@ mod safe_int;
 #[cfg(test)]
 mod tests;
 
+/// Why a grid edit or delete is refused when its row cannot be told apart.
+pub const AMBIGUOUS_ROW: &str = "Refused: several different rows match this one, and the table \
+     has no primary key to tell them apart. Add a primary key, or use a SQL statement.";
+
 pub use blob::{
     decode_blob_wire_format, encode_blob, encode_blob_full, resolve_blob_file_ref,
     DEFAULT_MAX_BLOB_SIZE, MAX_BLOB_PREVIEW_SIZE,
