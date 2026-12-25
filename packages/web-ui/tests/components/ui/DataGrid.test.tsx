@@ -116,6 +116,7 @@ const {settingsState} = vi.hoisted(() => ({
         nullDisplay?: 'default' | 'parenthesized' | 'emptySet' | 'empty';
         resultZebraStripes?: boolean;
         resultGridDensity?: string;
+        copyNullLabel?: 'null' | 'NULL' | '';
     },
 }));
 
@@ -1253,6 +1254,27 @@ describe('DataGrid select all', () => {
             value: {writeText},
             configurable: true,
         });
+    });
+
+    it('copies a NULL cell as the configured label and quotes a text that reads like it', async () => {
+        settingsState.copyNullLabel = 'NULL';
+        try {
+            const {container} = render(
+                <DataGrid
+                    columns={['a', 'b', 'c']}
+                    data={[[null, 'NULL', 'null']]}
+                    selectedRows={new Set()}
+                    onSelectionChange={vi.fn()}
+                />,
+            );
+            for (const [colIndex, copied] of ['NULL', '"NULL"', 'null'].entries()) {
+                fireEvent.click(container.querySelector(`td[data-col-index="${colIndex}"]`)!);
+                fireEvent.keyDown(document, {key: 'c', metaKey: true});
+                await waitFor(() => expect(writeText).toHaveBeenLastCalledWith(copied));
+            }
+        } finally {
+            delete settingsState.copyNullLabel;
+        }
     });
 
     it('copies pending insertions with all loaded rows', async () => {

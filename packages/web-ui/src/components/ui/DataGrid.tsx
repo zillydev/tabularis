@@ -172,6 +172,7 @@ import {useGridTouch} from '@/hooks/useGridTouch';
 import {useDatabase} from '@/hooks/useDatabase';
 import {useProductionGuard} from '@/hooks/useProductionGuard';
 import {
+    cellToCopyText,
     columnValuesForCopy,
     columnValuesToInClause,
     formatRowsForCopy,
@@ -3835,12 +3836,13 @@ export const DataGrid = React.memo(function DataGrid({
             if (!mergedRow) return;
             const rawValue = mergedRow.rowData[colIndex];
             const colName = columns[colIndex];
-            const colType = columnTypeMap?.get(colName);
-            const colLength = columnLengthMap?.get(colName);
-            const text = formatCellValue(rawValue, 'null', colType, colLength);
+            const text = cellToCopyText(rawValue, copyNullLabel, {
+                columnType: columnTypeMap?.get(colName),
+                characterMaximumLength: columnLengthMap?.get(colName),
+            });
             await copyToClipboard(text);
         },
-        [mergedRows, columns, columnTypeMap, columnLengthMap, copyToClipboard],
+        [mergedRows, columns, columnTypeMap, columnLengthMap, copyNullLabel, copyToClipboard],
     );
 
     const copyAllLoadedRows = useCallback(async () => {

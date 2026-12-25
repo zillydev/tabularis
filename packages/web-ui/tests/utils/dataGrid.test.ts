@@ -49,7 +49,7 @@ import {
     MAX_SELECTION_SUMMARY_VALUE_LENGTH,
     MAX_SELECTION_SUMMARY_PARSE_CHARACTERS,
 } from '@/utils/dataGrid';
-import {rowsToCSV, rowsToCSVWithHeaders} from '@/utils/clipboard';
+import {cellToCopyText, rowsToCSV, rowsToCSVWithHeaders} from '@/utils/clipboard';
 
 describe('createDataGridResultCommands', () => {
     const callbacks = () => ({
@@ -2276,6 +2276,13 @@ describe('dataGrid utils', () => {
             for (const delimiter of [',', '\t']) {
                 const text = rowsToCSV(copied, label, delimiter);
                 expect(parsePasteMatrix(text, delimiter, undefined, label)).toEqual(copied);
+            }
+        });
+
+        it.each(['null', '<NULL>'])('tells NULL from the text in one cell with %j', (label) => {
+            for (const value of [null, 'null', '<NULL>', 'plain', 'Rome, Italy']) {
+                const text = cellToCopyText(value, label, {columnType: 'text'});
+                expect(parsePasteMatrix(text, ',', () => false, label)).toEqual([[value]]);
             }
         });
 

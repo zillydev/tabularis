@@ -1,6 +1,7 @@
 import {describe, it, expect, vi, beforeEach} from 'vitest';
 import {GOOGLESQL_CAPS} from '../../../../tests/fixtures/sql-syntax/googlesql';
 import {
+    cellToCopyText,
     rowToCSV,
     rowsToCSV,
     rowsToCSVWithHeaders,
@@ -22,6 +23,27 @@ import {
 import type {DriverCapabilities} from '@/types/plugins';
 
 describe('clipboard utils', () => {
+    describe('cellToCopyText', () => {
+        it('writes NULL as the label in every column type', () => {
+            for (const columnType of [undefined, 'text', 'json', 'geometry', 'blob']) {
+                expect(cellToCopyText(null, '<NULL>', {columnType})).toBe('<NULL>');
+                expect(cellToCopyText(undefined, '', {columnType})).toBe('');
+            }
+        });
+
+        it('quotes a text only when it reads like the label', () => {
+            expect(cellToCopyText('null')).toBe('"null"');
+            expect(cellToCopyText('NULL')).toBe('NULL');
+            expect(cellToCopyText('', '')).toBe('""');
+            expect(cellToCopyText('say "hi", all')).toBe('say "hi", all');
+        });
+
+        it('quotes a CSV field when it has a delimiter', () => {
+            expect(cellToCopyText('a,b', 'null', {delimiter: ','})).toBe('"a,b"');
+            expect(cellToCopyText('null', 'null', {delimiter: ','})).toBe('"null"');
+        });
+    });
+
     describe('rowToCSV', () => {
         it('should convert a simple row with default comma delimiter', () => {
             const row = [1, 'test', true];

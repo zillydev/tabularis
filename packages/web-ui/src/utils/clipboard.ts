@@ -27,17 +27,33 @@ export function csvRecord(
     return row.map(encodeField).join(delimiter);
 }
 
+interface CellCopyOptions {
+    columnType?: string;
+    characterMaximumLength?: number;
+    /** Quotes the cell as a CSV field with this delimiter; without one it is copied bare. */
+    delimiter?: string;
+}
+
+/** The text of one copied cell. Its paste tells NULL from a value that reads like the label. */
+export function cellToCopyText(
+    value: unknown,
+    nullLabel: string = 'null',
+    {columnType, characterMaximumLength, delimiter}: CellCopyOptions = {},
+): string {
+    const isNull = value === null || value === undefined;
+    const text = isNull
+        ? nullLabel
+        : formatCellValue(value, nullLabel, columnType, characterMaximumLength);
+    if (!isNull && text === nullLabel) return `"${text}"`;
+    return delimiter === undefined ? text : csvField(text, delimiter);
+}
+
 export function rowToCSV(
     row: unknown[],
     nullLabel: string = 'null',
     delimiter: string = ',',
 ): string {
-    return csvRecord(row, delimiter, (cell) => {
-        const text = formatCellValue(cell, nullLabel);
-        // Quoted, a text that reads like the NULL label stays a text when pasted.
-        const isText = cell !== null && cell !== undefined;
-        return isText && text === nullLabel ? `"${text}"` : csvField(text, delimiter);
-    });
+    return csvRecord(row, delimiter, (cell) => cellToCopyText(cell, nullLabel, {delimiter}));
 }
 
 export function rowsToCSV(
