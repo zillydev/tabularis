@@ -295,6 +295,10 @@ export async function loadNotebook(
                 reconcileWriteOwners(notebookId, state.cells);
                 titleCache.set(notebookId, title);
                 publishNotebookState(notebookId, state);
+                // Ids given to cells that had none in the file are saved on close.
+                if (state.cells.some(({id}) => content && !content.includes(JSON.stringify(id)))) {
+                    saveTimers.set(notebookId, undefined);
+                }
             }
             return state;
         })
@@ -420,7 +424,9 @@ export async function renameNotebook(
 export async function evictFromCache(notebookId: string): Promise<void> {
     if (pendingDeletes.has(notebookId)) return;
     pendingLoads.delete(notebookId);
-    const closing = flushSave(notebookId);
+    // Writing an unedited notebook would undo what another window saved to the file.
+    const isEdited = saveTimers.has(notebookId) || pendingSaves.has(notebookId);
+    const closing = isEdited ? flushSave(notebookId) : Promise.resolve(false);
     evicting.set(notebookId, closing);
     try {
         await closing;

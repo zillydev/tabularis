@@ -396,9 +396,18 @@ describe('notebookStore', () => {
             unsubscribe();
         });
 
+        it('does not write an unedited notebook, which another window may have changed', async () => {
+            await seedConnection('unedited');
+            call.mockClear();
+            await evictFromCache('unedited');
+            expect(call).not.toHaveBeenCalled();
+            expect(getNotebookState('unedited')).toBeUndefined();
+        });
+
         it('only lets the newest close evict, even when the older save fails', async () => {
             const id = 'close-reopen-close';
             await seedConnection(id);
+            setNotebookState(id, makeState('SELECT 42'));
             const oldSave = Promise.withResolvers<void>();
             const newSave = Promise.withResolvers<void>();
             call.mockReturnValueOnce(oldSave.promise).mockReturnValueOnce(newSave.promise);
