@@ -60,6 +60,12 @@ async fn mysql_column_previews_without_comment_text_stay_offline() {
         added,
         ["ALTER TABLE `t` ADD COLUMN `label` VARCHAR(20) NOT NULL DEFAULT 'new'"]
     );
+    // A text column needs the server: its collation goes into the statement.
+    let column = ColumnDefinition {
+        data_type: "INT".into(),
+        default_value: None,
+        ..column
+    };
     let mut old = column.clone();
     old.comment = Some("old comment".into());
     let changed = get_alter_column_sql(&runtime, "offline", "t".into(), old, column, None, None)

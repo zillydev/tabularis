@@ -21,7 +21,7 @@ use tabularis_lib::clipboard_import::import_with_runtime;
 use tabularis_lib::drivers::driver_trait::DatabaseDriver;
 use tabularis_lib::drivers::mysql;
 use tabularis_lib::drivers::registry::register_driver;
-use tabularis_lib::models::{ConnectionParams, DatabaseSelection};
+use tabularis_lib::models::{ColumnDefinition, ConnectionParams, DatabaseSelection};
 use tabularis_lib::pool_manager::close_pool;
 use tabularis_lib::runtime::{
     events::NoopRuntimeEvents, paths::FixedRuntimePaths, secrets::RuntimeSecrets,
@@ -163,6 +163,42 @@ async fn a_typed_setting_does_not_reach_later_saves() {
         mysql::execute_query(&params, &format!("DROP DATABASE {other}"), None, 1, None)
             .await
             .unwrap();
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable MySQL/MariaDB server"]
+async fn renaming_a_column_keeps_its_collation() {
+    let schema = "CREATE TABLE t (name VARCHAR(20) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin) \
+         DEFAULT CHARACTER SET latin1; INSERT INTO t VALUES ('日本')";
+    with_database(schema, |params| async move {
+        let column = |name: &str| -> ColumnDefinition {
+            serde_json::from_value(json!({
+                "name": name, "data_type": "varchar(20)", "is_nullable": true,
+                "is_pk": false, "is_auto_increment": false, "default_value": null
+            }))
+            .unwrap()
+        };
+        let statements = mysql::MysqlDriver::new()
+            .get_alter_column_sql_for_connection(
+                &params,
+                "t",
+                column("name"),
+                column("label"),
+                None,
+            )
+            .await
+            .unwrap();
+        for sql in &statements {
+            mysql::execute_query(&params, sql, None, 1, None)
+                .await
+                .unwrap();
+        }
+        assert_eq!(rows(&params, "SELECT label FROM t").await, [["日本"]]);
+        let bin = "SELECT COUNT(*) FROM information_schema.columns \
+             WHERE table_schema = DATABASE() AND collation_name = 'utf8mb4_bin'";
+        assert_eq!(committed(&params, bin).await, 1);
     })
     .await;
 }

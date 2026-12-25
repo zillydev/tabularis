@@ -147,6 +147,34 @@ pub(super) fn mysql_row_max_length(
     })
 }
 
+/// Whether a declared type holds text and names no character set or collation.
+pub(super) fn takes_character_set(data_type: &str) -> bool {
+    let data_type = data_type.trim().to_ascii_lowercase();
+    let name = data_type
+        .split(|c: char| !c.is_ascii_alphabetic())
+        .next()
+        .unwrap_or_default();
+    // Allowed values of an ENUM or SET can hold any word.
+    let attributes = data_type
+        .rsplit_once(')')
+        .map_or(data_type.as_str(), |(_, rest)| rest);
+    let is_text = matches!(
+        name,
+        "char" | "character" | "varchar" | "tinytext" | "text" | "mediumtext" | "longtext" | "enum" | "set"
+    );
+    is_text
+        && ![
+            "character set",
+            "charset",
+            "collate",
+            "binary",
+            "ascii",
+            "unicode",
+        ]
+        .iter()
+        .any(|word| attributes.contains(word))
+}
+
 /// Checks if a string value looks like WKT (Well-Known Text) geometry format
 pub(super) fn is_wkt_geometry(s: &str) -> bool {
     let s_upper = s.trim().to_uppercase();

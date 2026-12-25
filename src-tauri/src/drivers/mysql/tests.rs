@@ -113,6 +113,30 @@ fn mysql_json_update_value_binds_without_json_cast() {
 }
 
 #[test]
+fn only_text_types_without_one_take_a_character_set() {
+    use super::helpers::takes_character_set;
+    for text in [
+        "varchar(20)",
+        "TEXT",
+        "enum('collate','b')",
+        "set('a')",
+        "char",
+    ] {
+        assert!(takes_character_set(text), "{text}");
+    }
+    for other in [
+        "int",
+        "varbinary(20)",
+        "json",
+        "varchar(20) CHARACTER SET latin1",
+        "text collate utf8mb4_bin",
+        "varchar(5) binary",
+    ] {
+        assert!(!takes_character_set(other), "{other}");
+    }
+}
+
+#[test]
 fn a_spatial_function_is_sql_only_in_a_spatial_column() {
     let render = |value: &str, is_spatial| {
         let mut qb = sqlx::QueryBuilder::<sqlx::MySql>::new("SET `c` = ");

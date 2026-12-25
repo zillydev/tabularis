@@ -42,7 +42,7 @@ use helpers::{
     mysql_default_sql, mysql_on_update, mysql_row_max_length, mysql_row_str, mysql_row_str_opt,
     mysql_server_flags, mysql_spatial_column_type, mysql_spatial_srs_ids, mysql_spatial_srs_lookup,
     mysql_string_literal, mysql_supports_srs_lookup, qualified_name,
-    sql_mode_has_no_backslash_escapes, SpatialSrsLookup,
+    sql_mode_has_no_backslash_escapes, takes_character_set, SpatialSrsLookup,
 };
 use row_identity::{get_where_column_types, looks_like_integer, WrittenTypes};
 use sqlx::{Column, Row};
@@ -1743,6 +1743,31 @@ async fn acquire_mysql_conn(
     };
     let conn = pool.acquire().await.map_err(|e| e.to_string())?;
     Ok(cancel::InFlight::new(conn, &pool))
+}
+
+/// The column's ` CHARACTER SET … COLLATE …`, or `None` for one without text.
+async fn column_collation(
+    params: &ConnectionParams,
+    table: &str,
+    column: &str,
+    schema: Option<&str>,
+) -> Result<Option<String>, String> {
+    let pool = get_mysql_pool(params).await?;
+    let text = resolve_text_proto(&pool, params).await?;
+    let database = schema.unwrap_or_else(|| params.database.primary());
+    let row = fetch_optional_row(
+        &pool,
+        text,
+        "SELECT character_set_name, collation_name FROM information_schema.columns \
+         WHERE table_schema = ? AND table_name = ? AND column_name = ?",
+        &[database, table, column],
+    )
+    .await?
+    .ok_or_else(|| format!("The table \"{table}\" has no column \"{column}\" any more"))?;
+    let names = mysql_row_str_opt(&row, 0).zip(mysql_row_str_opt(&row, 1));
+    Ok(names.map(|(character_set, collation)| {
+        format!(" CHARACTER SET {character_set} COLLATE {collation}")
+    }))
 }
 
 /// Executes one statement on an already-acquired connection. Used by both
@@ -3686,9 +3711,18 @@ impl DatabaseDriver for MysqlDriver {
         params: &ConnectionParams,
         table: &str,
         old_column: crate::models::ColumnDefinition,
-        new_column: crate::models::ColumnDefinition,
+        mut new_column: crate::models::ColumnDefinition,
         schema: Option<&str>,
     ) -> Result<Vec<String>, String> {
+        // CHANGE and MODIFY would give the column the table's collation, and
+        // converting its text can lose characters.
+        if takes_character_set(&new_column.data_type) {
+            if let Some(collation) =
+                column_collation(params, table, &old_column.name, schema).await?
+            {
+                new_column.data_type.push_str(&collation);
+            }
+        }
         if new_column.comment.as_deref().unwrap_or("").is_empty() {
             return self
                 .get_alter_column_sql(table, old_column, new_column, schema)
