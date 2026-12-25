@@ -1555,8 +1555,8 @@ pub async fn get_column_stats(
     driver.get_column_stats(&params, &request).await
 }
 
-/// Plugin-provided statement for dropping a table, or `None` to let the
-/// explorer build its generic `DROP TABLE`. Only plugins declaring
+/// The driver's own statement for dropping a table, or `None` to let the
+/// explorer build its generic `DROP TABLE`. Only drivers declaring
 /// `capabilities.drop_table_sql` are asked.
 pub async fn get_drop_table_sql(
     runtime: &RuntimeContext,
@@ -1568,7 +1568,7 @@ pub async fn get_drop_table_sql(
     let driver_id =
         crate::application::connections::saved_connection_driver(runtime, connection_id)?;
     let driver = driver_for(&driver_id).await?;
-    if driver.manifest().is_builtin || !driver.manifest().capabilities.drop_table_sql {
+    if !driver.manifest().capabilities.drop_table_sql {
         return Ok(None);
     }
     let (driver, params) = sql_builder_driver_and_params(runtime, connection_id, database).await?;

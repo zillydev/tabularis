@@ -1264,7 +1264,7 @@ async fn run_table_import(
     };
     progress.emit(0, "Starting import...".to_string(), false);
     if plan.drop_first {
-        let drop_sql = drop_table_sql(&drv, params, &dialect, capabilities, table, schema).await;
+        let drop_sql = drop_table_sql(&drv, params, &dialect, capabilities, table, schema).await?;
         drv.execute_query(params, &drop_sql, None, 1, schema)
             .await
             .map_err(|error| format!("Could not drop the existing table \"{table}\": {error}"))?;
@@ -1384,13 +1384,13 @@ async fn drop_table_sql(
     capabilities: &DriverCapabilities,
     table: &str,
     schema: Option<&str>,
-) -> String {
-    if capabilities.drop_table_sql {
-        if let Ok(Some(sql)) = drv.get_drop_table_sql(params, table, schema).await {
-            return sql;
-        }
-    }
-    format!("DROP TABLE {}", dialect.table_ref(schema, table))
+) -> Result<String, String> {
+    let own = if capabilities.drop_table_sql {
+        drv.get_drop_table_sql(params, table, schema).await?
+    } else {
+        None
+    };
+    Ok(own.unwrap_or_else(|| format!("DROP TABLE {}", dialect.table_ref(schema, table))))
 }
 
 /// Drops the table this import created, after a failure. Best effort: the
@@ -1403,7 +1403,9 @@ async fn remove_created_table(
     table: &str,
     schema: Option<&str>,
 ) -> bool {
-    let sql = drop_table_sql(drv, params, dialect, capabilities, table, schema).await;
+    let Ok(sql) = drop_table_sql(drv, params, dialect, capabilities, table, schema).await else {
+        return false;
+    };
     drv.execute_query(params, &sql, None, 1, schema)
         .await
         .is_ok()

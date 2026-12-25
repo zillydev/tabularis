@@ -1209,6 +1209,12 @@ async fn execute_import(
             // As for MySQL: the file may set pragmas.
             let conn = pool.acquire().await.map_err(|error| error.to_string())?;
             let mut conn = conn.detach();
+            // A DROP TABLE in the file would delete the rows of other tables
+            // that refer to it, also ones the file has just restored.
+            sqlx::query("PRAGMA foreign_keys = OFF")
+                .execute(&mut conn)
+                .await
+                .map_err(|error| error.to_string())?;
             let mut tx = conn.begin().await.map_err(|error| error.to_string())?;
             let mut executed = 0;
             while let Some(statement) = stream.next_statement()? {

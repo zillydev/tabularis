@@ -1433,7 +1433,7 @@ impl SqliteDriver {
                     inline_pk: true,
                     table_query_templates: false,
                     column_comments: false,
-                    drop_table_sql: false,
+                    drop_table_sql: true,
                     column_stats: false,
                     query_classification: false,
                     query_timeout: true,
@@ -2009,6 +2009,36 @@ impl DatabaseDriver for SqliteDriver {
         _schema: Option<&str>,
     ) -> Result<Vec<String>, String> {
         Err("SQLite does not support adding foreign keys to existing tables. Foreign keys must be defined at table creation time.".into())
+    }
+
+    /// Refuses a table others refer to, as MySQL and PostgreSQL do. SQLite
+    /// empties a table before it drops it, which would delete the rows that
+    /// refer to it with ON DELETE CASCADE.
+    async fn get_drop_table_sql(
+        &self,
+        params: &crate::models::ConnectionParams,
+        table: &str,
+        _schema: Option<&str>,
+    ) -> Result<Option<String>, String> {
+        let pool = get_sqlite_pool(params).await?;
+        let referring: Vec<String> = sqlx::query_scalar(
+            "SELECT DISTINCT m.name FROM sqlite_master m, pragma_foreign_key_list(m.name) f \
+             WHERE m.type = 'table' AND f.\"table\" = ?1 COLLATE NOCASE \
+             AND m.name <> ?1 COLLATE NOCASE ORDER BY m.name",
+        )
+        .bind(table)
+        .fetch_all(&pool)
+        .await
+        .map_err(|e| e.to_string())?;
+        if referring.is_empty() {
+            return Ok(None);
+        }
+        Err(format!(
+            "Other tables refer to \"{table}\", so dropping it could delete or break their rows: \
+             {}. Drop them first, or run PRAGMA foreign_keys = OFF and the DROP TABLE together in \
+             the editor.",
+            referring.join(", ")
+        ))
     }
 
     async fn get_table_ddl(

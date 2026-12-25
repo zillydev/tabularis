@@ -371,6 +371,28 @@ async fn a_cancelled_export_stops_and_keeps_the_transaction() {
 }
 
 #[tokio::test]
+async fn a_table_others_refer_to_is_not_dropped() {
+    let mut db = Fixture::new().await;
+    db.observer
+        .execute(sqlx::raw_sql(
+            "CREATE TABLE child (item INTEGER REFERENCES Items(id) ON DELETE CASCADE); \
+             CREATE TABLE tree (id INTEGER PRIMARY KEY, up INTEGER REFERENCES tree(id))",
+        ))
+        .await
+        .unwrap();
+    let driver = SqliteDriver::new();
+    let error = driver
+        .get_drop_table_sql(&db.params, "items", None)
+        .await
+        .unwrap_err();
+    assert!(error.contains("child"), "{error}");
+    for free in ["child", "tree"] {
+        let sql = driver.get_drop_table_sql(&db.params, free, None).await;
+        assert_eq!(sql, Ok(None), "{free}: the usual DROP TABLE");
+    }
+}
+
+#[tokio::test]
 async fn an_export_reads_the_uncommitted_rows_and_keeps_the_transaction() {
     let mut db = Fixture::new().await;
     let tab = tab();

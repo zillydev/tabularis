@@ -2934,10 +2934,10 @@ pub async fn get_create_foreign_key_sql<R: Runtime>(
     .await
 }
 
-/// Plugin-provided statement for dropping a table, or `None` to let the
-/// explorer build its generic `DROP TABLE`. Only plugins declaring
-/// `capabilities.drop_table_sql` are asked; every other driver (built-ins
-/// included) returns `None` without resolving credentials or params.
+/// The driver's own statement for dropping a table, or `None` to let the
+/// explorer build its generic `DROP TABLE`. Only drivers declaring
+/// `capabilities.drop_table_sql` are asked; every other one returns `None`
+/// without resolving credentials or params.
 #[tauri::command]
 pub async fn get_drop_table_sql<R: Runtime>(
     app: AppHandle<R>,

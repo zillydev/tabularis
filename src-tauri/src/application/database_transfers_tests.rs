@@ -659,6 +659,51 @@ async fn imports_a_gzip_compressed_script_while_decompressing_it() {
     assert_eq!(leftover_import_files(directory.path()), 0);
 }
 
+#[tokio::test]
+async fn a_dropped_table_in_a_script_leaves_the_rows_that_refer_to_it() {
+    let _registry_guard = crate::drivers::registry::REGISTRY_TEST_LOCK.lock().await;
+    crate::drivers::registry::register_driver(crate::drivers::sqlite::SqliteDriver::new()).await;
+    let directory = tempfile::tempdir().unwrap();
+    let runtime = test_runtime(directory.path());
+    let params = sqlite_params(directory.path());
+    let pool = get_sqlite_pool(&params).await.unwrap();
+    sqlx::raw_sql(
+        "CREATE TABLE users (id INTEGER PRIMARY KEY); INSERT INTO users VALUES (1), (2); \
+         CREATE TABLE orders (user INTEGER REFERENCES users(id) ON DELETE CASCADE); \
+         INSERT INTO orders VALUES (1), (2);",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let path = directory.path().join("users.sql");
+    fs::write(
+        &path,
+        "DROP TABLE IF EXISTS users;\nCREATE TABLE users (id INTEGER PRIMARY KEY);\n\
+         INSERT INTO users VALUES (1);\nINSERT INTO users VALUES (2);\n",
+    )
+    .unwrap();
+
+    execute_import(
+        &runtime,
+        None,
+        &path,
+        "users.sql",
+        "test",
+        &params,
+        "sqlite",
+        None,
+        false,
+    )
+    .await
+    .unwrap();
+
+    let orders: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM orders")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(orders, 2);
+}
+
 #[test]
 fn detects_gzip_by_extension_or_magic_bytes() {
     let directory = tempfile::tempdir().unwrap();
