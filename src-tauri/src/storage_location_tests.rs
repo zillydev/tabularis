@@ -124,6 +124,20 @@ fn validate_rejects_current_and_nested_folders() {
     let _ = fs::remove_dir_all(&current);
 }
 
+#[cfg(unix)]
+#[test]
+fn validate_rejects_missing_folder_nested_through_a_symlink() {
+    let root = temp_dir("validate-symlink");
+    let current = root.join("real");
+    fs::create_dir(&current).unwrap();
+    let link = root.join("link");
+    std::os::unix::fs::symlink(&current, &link).unwrap();
+    assert!(validate_target(&link.join("missing/child"), &current).is_err());
+    assert!(validate_target(&current.join("missing/child"), &link).is_err());
+    assert!(validate_target(&root.join("missing/child"), &link).is_ok());
+    let _ = fs::remove_dir_all(&root);
+}
+
 #[test]
 fn validate_accepts_sibling_folder_even_if_missing() {
     let current = temp_dir("validate-ok");

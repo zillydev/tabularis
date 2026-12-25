@@ -197,8 +197,8 @@ pub fn validate_target(target: &Path, current: &Path) -> Result<(), String> {
     if target.exists() && !target.is_dir() {
         return Err("The selected path is not a folder.".to_string());
     }
-    let target_c = canonical_or_self(target);
-    let current_c = canonical_or_self(current);
+    let target_c = canonical_existing(target);
+    let current_c = canonical_existing(current);
     if target_c == current_c {
         return Err("This folder is already the current storage location.".to_string());
     }
@@ -211,8 +211,15 @@ pub fn validate_target(target: &Path, current: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn canonical_or_self(path: &Path) -> PathBuf {
-    fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+/// Resolve symlinks in the part of `path` that exists, so a folder still to be
+/// created compares correctly with one that is already there.
+fn canonical_existing(path: &Path) -> PathBuf {
+    path.ancestors()
+        .find_map(|existing| {
+            let rest = path.strip_prefix(existing).ok()?;
+            Some(fs::canonicalize(existing).ok()?.join(rest))
+        })
+        .unwrap_or_else(|| path.to_path_buf())
 }
 
 /// Describe a candidate folder so the UI can decide whether to offer copying
@@ -262,7 +269,7 @@ pub fn copy_storage(config_dir: &Path, data_dir: &Path, target: &Path) -> Result
     }
 
     let icons = data_dir.join("connection-icons");
-    if canonical_or_self(data_dir) != canonical_or_self(config_dir) && icons.is_dir() {
+    if canonical_existing(data_dir) != canonical_existing(config_dir) && icons.is_dir() {
         copied += copy_recursive(&icons, &target.join("connection-icons"))?;
     }
 
@@ -302,7 +309,7 @@ fn info() -> StorageLocationInfo {
     // With the env var in charge the pointer file is irrelevant, so a
     // restart could not change anything.
     let restart_required = source != StorageLocationSource::Env
-        && custom.as_deref().map(canonical_or_self) != active_override().map(canonical_or_self);
+        && custom.as_deref().map(canonical_existing) != active_override().map(canonical_existing);
     StorageLocationInfo {
         current_path: current.to_string_lossy().into_owned(),
         default_path: default_dir.to_string_lossy().into_owned(),
