@@ -17,6 +17,7 @@ use std::net::IpAddr;
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use tabularis_lib::application::database_transfers::{import_database, ImportSource};
+use tabularis_lib::drivers::driver_trait::DatabaseDriver;
 use tabularis_lib::drivers::mysql;
 use tabularis_lib::drivers::registry::register_driver;
 use tabularis_lib::models::{ConnectionParams, DatabaseSelection};
@@ -158,6 +159,55 @@ async fn a_typed_setting_does_not_reach_later_saves() {
         assert_eq!(committed(&params, "SELECT n FROM users").await, 12);
         let staging = format!("SELECT n FROM {other}.users");
         assert_eq!(committed(&params, &staging).await, 0);
+        mysql::execute_query(&params, &format!("DROP DATABASE {other}"), None, 1, None)
+            .await
+            .unwrap();
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable MySQL/MariaDB server"]
+async fn a_drop_hits_the_database_it_is_for() {
+    let schema = "CREATE TABLE p (id INT PRIMARY KEY); \
+         CREATE TABLE c (id INT, INDEX by_id (id), CONSTRAINT fk FOREIGN KEY (id) REFERENCES p (id))";
+    with_database(schema, |params| async move {
+        let other = format!("{}_archive", params.database.primary());
+        for sql in [
+            format!("CREATE DATABASE {other}"),
+            format!("CREATE TABLE {other}.p (id INT PRIMARY KEY)"),
+            format!(
+                "CREATE TABLE {other}.c (id INT, INDEX by_id (id), \
+                 CONSTRAINT fk FOREIGN KEY (id) REFERENCES {other}.p (id))"
+            ),
+        ] {
+            mysql::execute_query(&params, &sql, None, 1, None)
+                .await
+                .unwrap();
+        }
+        let driver = mysql::MysqlDriver::new();
+        let scope = Some(other.as_str());
+        driver
+            .drop_foreign_key(&params, "c", "fk", scope)
+            .await
+            .unwrap();
+        driver
+            .drop_index(&params, "c", "by_id", scope)
+            .await
+            .unwrap();
+
+        for (database, left) in [(params.database.primary(), 1), (other.as_str(), 0)] {
+            let indexes = format!(
+                "SELECT COUNT(*) FROM information_schema.statistics \
+                 WHERE table_schema = '{database}' AND index_name = 'by_id'"
+            );
+            assert_eq!(committed(&params, &indexes).await, left);
+            let keys = format!(
+                "SELECT COUNT(*) FROM information_schema.referential_constraints \
+                 WHERE constraint_schema = '{database}'"
+            );
+            assert_eq!(committed(&params, &keys).await, left);
+        }
         mysql::execute_query(&params, &format!("DROP DATABASE {other}"), None, 1, None)
             .await
             .unwrap();

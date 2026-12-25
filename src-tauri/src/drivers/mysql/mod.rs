@@ -3776,14 +3776,14 @@ impl DatabaseDriver for MysqlDriver {
         params: &crate::models::ConnectionParams,
         table: &str,
         index_name: &str,
-        _schema: Option<&str>,
+        schema: Option<&str>,
     ) -> Result<(), String> {
         let sql = format!(
             "DROP INDEX `{}` ON `{}`",
             escape_identifier(index_name),
             escape_identifier(table)
         );
-        execute_query(params, &sql, None, 1, None).await?;
+        execute_query(params, &sql, None, 1, schema).await?;
         Ok(())
     }
 
@@ -3792,14 +3792,14 @@ impl DatabaseDriver for MysqlDriver {
         params: &crate::models::ConnectionParams,
         table: &str,
         fk_name: &str,
-        _schema: Option<&str>,
+        schema: Option<&str>,
     ) -> Result<(), String> {
         let sql = format!(
             "ALTER TABLE `{}` DROP FOREIGN KEY `{}`",
             escape_identifier(table),
             escape_identifier(fk_name)
         );
-        execute_query(params, &sql, None, 1, None).await?;
+        execute_query(params, &sql, None, 1, schema).await?;
         Ok(())
     }
 
