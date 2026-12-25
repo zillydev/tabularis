@@ -14,6 +14,7 @@ import {
     Table2,
 } from 'lucide-react';
 import {usePlatformCapabilities} from '@/hooks/usePlatformCapabilities';
+import {useProductionGuard} from '@/hooks/useProductionGuard';
 import {
     readDataImportFile,
     isXlsxImportFile,
@@ -126,6 +127,7 @@ export function ClipboardImportModal({
     const client = useTabularisClient();
     const platform = usePlatformCapabilities();
     const {t} = useTranslation();
+    const guardProductionWrite = useProductionGuard();
     const titleId = useId();
     const descriptionId = useId();
     const errorId = useId();
@@ -616,6 +618,7 @@ export function ClipboardImportModal({
 
     const handleImport = useCallback(async () => {
         if (!activeConnectionId || !parsed || !tableName.trim() || columns.length === 0) return;
+        if (!(await guardProductionWrite(activeConnectionId))) return;
 
         setIsImporting(true);
         setError(null);
@@ -719,6 +722,7 @@ export function ClipboardImportModal({
     }, [
         client,
         activeConnectionId,
+        guardProductionWrite,
         parsed,
         tableName,
         columns,

@@ -4,6 +4,7 @@ import {describe, it, expect, vi} from 'vitest';
 import {SidebarColumnItem} from '@/components/layout/sidebar/SidebarColumnItem';
 import type {TableColumn} from '@/types/schema';
 
+vi.mock('@/hooks/useProductionGuard', () => ({useProductionGuard: () => async () => true}));
 vi.mock('@/hooks/usePlatformCapabilities', () => ({
     usePlatformCapabilities: () => ({}),
 }));

@@ -15,6 +15,7 @@ const mockDatabase = {
 };
 const mockPlatform = {};
 
+vi.mock('@/hooks/useProductionGuard', () => ({useProductionGuard: () => async () => true}));
 vi.mock('lucide-react', () => ({
     Check: () => null,
     ChevronDown: () => null,

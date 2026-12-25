@@ -4,6 +4,7 @@ import {useTranslation} from 'react-i18next';
 import {X, Save, Loader2, AlertTriangle, Link} from 'lucide-react';
 import {SqlPreview} from '@/components/ui/SqlPreview';
 import {useDatabase} from '@/hooks/useDatabase';
+import {useProductionGuard} from '@/hooks/useProductionGuard';
 import {useDrivers} from '@/hooks/useDrivers';
 import {Modal} from '@/components/ui/Modal';
 import {supportsCreateForeignKeys, getCapabilitiesForDriver} from '@/utils/driverCapabilities';
@@ -42,6 +43,7 @@ export const CreateForeignKeyModal = ({
 }: CreateForeignKeyModalProps) => {
     const client = useTabularisClient();
     const {t} = useTranslation();
+    const guardProductionWrite = useProductionGuard();
     const {activeSchema: connectionActiveSchema, connectionDataMap} = useDatabase();
     const activeSchema = schemaProp ?? connectionActiveSchema;
     const {allDrivers} = useDrivers();
@@ -182,6 +184,7 @@ export const CreateForeignKeyModal = ({
                 ...(activeSchema ? {schema: activeSchema} : {}),
                 ...(database ? {database} : {}),
             });
+            if (!(await guardProductionWrite(connectionId, stmts))) return;
             for (const sql of stmts) {
                 await client.call('execute_query', {
                     connectionId,

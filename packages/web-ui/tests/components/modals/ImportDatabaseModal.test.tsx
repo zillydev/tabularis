@@ -24,6 +24,8 @@ vi.mock('@/hooks/useTabularisClient', () => {
     };
     return {useTabularisClient: () => client};
 });
+const guard = vi.hoisted(() => vi.fn(async () => true));
+vi.mock('@/hooks/useProductionGuard', () => ({useProductionGuard: () => guard}));
 vi.mock('@/hooks/usePlatformCapabilities', () => ({usePlatformCapabilities: () => mocks.platform}));
 vi.mock('@/hooks/useDatabase', () => ({useDatabase: () => ({activeSchema: 'public'})}));
 vi.mock('@/hooks/useAlert', () => ({useAlert: () => ({showAlert: mocks.showAlert})}));
@@ -94,6 +96,17 @@ describe('ImportDatabaseModal cancellation', () => {
         mocks.showAlert.mockClear();
         mocks.subscribe.mockClear();
         mocks.platform.negotiation.environment = 'browser';
+    });
+
+    it('closes and imports nothing when the production prompt is refused', async () => {
+        guard.mockResolvedValueOnce(false);
+        const callbacks = props();
+        render(<ImportDatabaseModal {...callbacks} />);
+        await act(async () => {});
+        expect(guard).toHaveBeenLastCalledWith('connection-1');
+        expect(callbacks.onClose).toHaveBeenCalledOnce();
+        expect(mocks.uploadFile).not.toHaveBeenCalled();
+        expect(mocks.call).not.toHaveBeenCalled();
     });
 
     it('requires a destination and explicit restore before creating a database', async () => {

@@ -2,6 +2,7 @@ import {useState, useMemo, useEffect, useCallback} from 'react';
 import {useTranslation} from 'react-i18next';
 import {X, Plus, Trash2, Save, Loader2, AlertTriangle} from 'lucide-react';
 import {useDatabase} from '@/hooks/useDatabase';
+import {useProductionGuard} from '@/hooks/useProductionGuard';
 import {SqlPreview} from '@/components/ui/SqlPreview';
 import {useDataTypes} from '@/hooks/useDataTypes';
 import {Modal} from '@/components/ui/Modal';
@@ -39,6 +40,7 @@ export const CreateTableModal = ({
 }: CreateTableModalProps) => {
     const client = useTabularisClient();
     const {t} = useTranslation();
+    const guardProductionWrite = useProductionGuard();
     const {activeConnectionId, activeDriver, activeSchema} = useDatabase();
     const targetSchema = resolveCreateTableSchema(schema, activeSchema);
     const currentDriver = activeDriver || 'sqlite';
@@ -162,6 +164,7 @@ export const CreateTableModal = ({
                 ...(database ? {database} : {}),
             });
 
+            if (!(await guardProductionWrite(activeConnectionId, stmts))) return;
             for (const sql of stmts) {
                 await client.call('execute_query', {
                     connectionId: activeConnectionId,

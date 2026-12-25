@@ -5,6 +5,7 @@ import {areTableItemPropsEqual} from '@/utils/sidebarTableItem';
 import {invoke} from '@tauri-apps/api/core';
 
 // Mock Tauri invoke
+vi.mock('@/hooks/useProductionGuard', () => ({useProductionGuard: () => async () => true}));
 vi.mock('@tauri-apps/api/core', () => ({
     invoke: vi.fn(),
 }));

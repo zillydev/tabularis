@@ -3,6 +3,7 @@ import {useTranslation} from 'react-i18next';
 import {X, Save, Loader2, AlertTriangle, Columns, Plus} from 'lucide-react';
 import {SqlPreview} from '@/components/ui/SqlPreview';
 import {useDatabase} from '@/hooks/useDatabase';
+import {useProductionGuard} from '@/hooks/useProductionGuard';
 import {useDataTypes} from '@/hooks/useDataTypes';
 import {useDrivers} from '@/hooks/useDrivers';
 import {Modal} from '@/components/ui/Modal';
@@ -48,6 +49,7 @@ export const ModifyColumnModal = ({
 }: ModifyColumnModalProps) => {
     const client = useTabularisClient();
     const {t} = useTranslation();
+    const guardProductionWrite = useProductionGuard();
     const {activeSchema: connectionActiveSchema, connectionDataMap} = useDatabase();
     const activeSchema = schemaProp ?? connectionActiveSchema;
     const {dataTypes} = useDataTypes(driver, connectionId);
@@ -198,6 +200,7 @@ export const ModifyColumnModal = ({
                 });
             }
 
+            if (!(await guardProductionWrite(connectionId, stmts))) return;
             for (const sql of stmts) {
                 await client.call('execute_query', {
                     connectionId,

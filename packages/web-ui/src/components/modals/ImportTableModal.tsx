@@ -5,6 +5,7 @@ import {AlertTriangle, CheckCircle2, FileUp, Loader2, X, XCircle} from 'lucide-r
 import {Modal} from '@/components/ui/Modal';
 import {useTabularisClient} from '@/hooks/useTabularisClient';
 import {usePlatformCapabilities} from '@/hooks/usePlatformCapabilities';
+import {useProductionGuard} from '@/hooks/useProductionGuard';
 import type {IfTableExists, TableImportPreview, TableImportResult} from '@/api/contract';
 import type {EventPayload} from '@/api/events';
 import type {ChosenInputFile} from '@/platform/capabilities';
@@ -52,6 +53,7 @@ export const ImportTableModal = ({
     onSuccess,
 }: ImportTableModalProps) => {
     const {t} = useTranslation();
+    const guardProductionWrite = useProductionGuard();
     const client = useTabularisClient();
     const platform = usePlatformCapabilities();
     const [phase, setPhase] = useState<Phase>('reading');
@@ -124,6 +126,7 @@ export const ImportTableModal = ({
 
     const handleImport = async () => {
         if (!source || !canImport) return;
+        if (!(await guardProductionWrite(connectionId))) return;
         importingRef.current = true;
         setProgress(null);
         setError(null);

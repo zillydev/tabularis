@@ -13,6 +13,7 @@ import {chooseOption} from '../../support/select';
 
 const invokeMock = vi.mocked(invoke);
 const client = {call: invoke};
+vi.mock('@/hooks/useProductionGuard', () => ({useProductionGuard: () => async () => true}));
 vi.mock('@/hooks/useTabularisClient', () => ({
     useTabularisClient: () => client,
 }));

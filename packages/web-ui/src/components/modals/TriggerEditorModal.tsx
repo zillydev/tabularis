@@ -4,6 +4,7 @@ import {X, Loader2, Zap, AlertCircle} from 'lucide-react';
 import {confirmPlatformDialog} from '@/platform/dialogs';
 import {usePlatformCapabilities} from '@/hooks/usePlatformCapabilities';
 import {useAlert} from '@/hooks/useAlert';
+import {useProductionGuard} from '@/hooks/useProductionGuard';
 import {Modal} from '@/components/ui/Modal';
 import {SqlEditorWrapper} from '@/components/ui/SqlEditorWrapper';
 import {useDatabase} from '@/hooks/useDatabase';
@@ -118,6 +119,7 @@ const DialectTriggerEditor = ({
     const {activeSchema} = useDatabase();
     const resolvedSchema = schemaProp ?? activeSchema ?? undefined;
     const {showAlert} = useAlert();
+    const guardProductionWrite = useProductionGuard();
 
     const resolvedDialect = resolveTriggerDialect({driver, capabilities});
     const unsupported = resolvedDialect === null;
@@ -378,6 +380,7 @@ const DialectTriggerEditor = ({
             );
             if (!confirmed) return;
         }
+        if (!(await guardProductionWrite(connectionId, statements))) return;
 
         setSaving(true);
         setError(null);

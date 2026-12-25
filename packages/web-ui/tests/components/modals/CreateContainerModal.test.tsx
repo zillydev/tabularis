@@ -6,6 +6,8 @@ import type {DriverCapabilities} from '@/types/plugins';
 const clientMock = vi.hoisted(() => ({call: vi.fn()}));
 const translateMock = vi.hoisted(() => (key: string) => key);
 
+const guard = vi.hoisted(() => vi.fn(async () => true));
+vi.mock('@/hooks/useProductionGuard', () => ({useProductionGuard: () => guard}));
 vi.mock('react-i18next', () => ({
     useTranslation: () => ({t: translateMock}),
 }));
@@ -72,6 +74,21 @@ describe('CreateContainerModal', () => {
             expect(onSuccess).toHaveBeenCalledWith('analytics');
             expect(onClose).toHaveBeenCalled();
         });
+    });
+
+    it('runs nothing when the production prompt is refused', async () => {
+        guard.mockResolvedValueOnce(false);
+        render(
+            <CreateContainerModal isOpen kind="database" onClose={onClose} onSuccess={onSuccess} />,
+        );
+        fireEvent.change(screen.getByLabelText('createDatabase.name'), {target: {value: 'a'}});
+        fireEvent.click(screen.getByRole('button', {name: 'createDatabase.create'}));
+
+        await waitFor(() => {
+            expect(guard).toHaveBeenCalledWith('conn-1', 'CREATE DATABASE "a"');
+        });
+        expect(clientMock.call).not.toHaveBeenCalled();
+        expect(onClose).not.toHaveBeenCalled();
     });
 
     it('scopes CREATE SCHEMA to the nested target database', async () => {

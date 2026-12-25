@@ -17,6 +17,7 @@ import {
     X,
 } from 'lucide-react';
 import {useDatabase} from '@/hooks/useDatabase';
+import {useProductionGuard} from '@/hooks/useProductionGuard';
 import {toErrorMessage} from '@/utils/errors';
 import {useTabularisClient} from '@/hooks/useTabularisClient';
 import {Select} from '@/components/ui/Select';
@@ -167,6 +168,7 @@ export function UserManagementView({connectionId, isActive}: Props) {
     const client = useTabularisClient();
     const {t} = useTranslation();
     const {selectedDatabases} = useDatabase();
+    const guardProductionWrite = useProductionGuard();
 
     const [users, setUsers] = useState<DbUserInfo[]>([]);
     const [loading, setLoading] = useState(true);
@@ -320,6 +322,7 @@ export function UserManagementView({connectionId, isActive}: Props) {
     }, [grantSets, extraScopes]);
 
     const runAction = async (action: () => Promise<void>): Promise<boolean> => {
+        if (!(await guardProductionWrite(connectionId))) return false;
         setActionError(null);
         setBusy(true);
         try {

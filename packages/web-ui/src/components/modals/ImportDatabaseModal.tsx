@@ -1,6 +1,7 @@
 import {useState, useEffect, useCallback, useRef, useId} from 'react';
 import {useTranslation} from 'react-i18next';
 import {useAlert} from '@/hooks/useAlert';
+import {useProductionGuard} from '@/hooks/useProductionGuard';
 import {Loader2, Database, X, CheckCircle2, XCircle} from 'lucide-react';
 import {formatElapsedTime} from '@/utils/formatTime';
 import {useDatabase} from '@/hooks/useDatabase';
@@ -48,6 +49,7 @@ export const ImportDatabaseModal = ({
     const {activeSchema: connectionActiveSchema} = useDatabase();
     const activeSchema = schemaProp ?? connectionActiveSchema;
     const {showAlert} = useAlert();
+    const guardProductionWrite = useProductionGuard();
     const [isImporting, setIsImporting] = useState(false);
     const [sqlCapabilities, setSqlCapabilities] = useState<DatabaseSqlCapabilities | null>();
     const [createDatabase, setCreateDatabase] = useState(false);
@@ -80,6 +82,10 @@ export const ImportDatabaseModal = ({
     const startImport = useCallback(async () => {
         if (hasStartedRef.current) return;
         hasStartedRef.current = true;
+        if (!(await guardProductionWrite(connectionId))) {
+            if (mountedRef.current) onClose();
+            return;
+        }
         const operation = {dispatched: false, cancelled: false, cancelling: false};
         operationRef.current = operation;
         const isCurrent = () =>
@@ -135,7 +141,9 @@ export const ImportDatabaseModal = ({
         activeSchema,
         client,
         connectionId,
+        guardProductionWrite,
         inputFile,
+        onClose,
         onSuccess,
         platform,
         targetDatabase,

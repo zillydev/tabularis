@@ -9,6 +9,7 @@ const {invokeMock, askMock, showAlertMock} = vi.hoisted(() => ({
     showAlertMock: vi.fn(),
 }));
 
+vi.mock('@/hooks/useProductionGuard', () => ({useProductionGuard: () => async () => true}));
 vi.mock('@tauri-apps/api/core', () => ({
     invoke: invokeMock,
 }));

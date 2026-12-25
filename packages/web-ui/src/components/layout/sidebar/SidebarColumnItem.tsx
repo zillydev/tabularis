@@ -3,6 +3,7 @@ import {useTranslation} from 'react-i18next';
 import {confirmPlatformDialog} from '@/platform/dialogs';
 import {usePlatformCapabilities} from '@/hooks/usePlatformCapabilities';
 import {useAlert} from '@/hooks/useAlert';
+import {useProductionGuard} from '@/hooks/useProductionGuard';
 import {Key, Columns, Edit, Copy, Trash2, Network} from 'lucide-react';
 import clsx from 'clsx';
 import {ContextMenu} from '@/components/ui/ContextMenu';
@@ -48,6 +49,7 @@ export const SidebarColumnItem = ({
     const {t} = useTranslation();
     const platform = usePlatformCapabilities();
     const {showAlert} = useAlert();
+    const guardProductionWrite = useProductionGuard();
     const columnType = formatColumnType(column);
     const [contextMenu, setContextMenu] = useState<{
         x: number;
@@ -72,7 +74,7 @@ export const SidebarColumnItem = ({
             {title: t('sidebar.deleteColumn'), kind: 'warning'},
         );
 
-        if (confirmed) {
+        if (confirmed && (await guardProductionWrite(connectionId))) {
             try {
                 const quotingDriver = capabilities ?? driver;
                 const quotedTable = quoteTableRef(tableName, quotingDriver, schema);

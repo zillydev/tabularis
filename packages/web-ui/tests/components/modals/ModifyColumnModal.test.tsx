@@ -44,6 +44,7 @@ const databaseMock = vi.hoisted(() => ({
     },
 }));
 
+vi.mock('@/hooks/useProductionGuard', () => ({useProductionGuard: () => async () => true}));
 vi.mock('react-i18next', () => ({
     useTranslation: () => ({t: (key: string) => key}),
 }));

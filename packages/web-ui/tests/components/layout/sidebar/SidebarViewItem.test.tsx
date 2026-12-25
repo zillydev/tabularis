@@ -5,6 +5,7 @@ import {invoke} from '@tauri-apps/api/core';
 import React from 'react';
 
 // Mock Tauri invoke
+vi.mock('@/hooks/useProductionGuard', () => ({useProductionGuard: () => async () => true}));
 vi.mock('@tauri-apps/api/core', () => ({
     invoke: vi.fn(),
 }));

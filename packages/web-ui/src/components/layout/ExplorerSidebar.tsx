@@ -59,10 +59,11 @@ import {
     Sparkles,
     Type,
 } from 'lucide-react';
-import {bindPlatformConfirm} from '@/platform/dialogs';
+import {confirmPlatformDialog, type PlatformConfirmDialog} from '@/platform/dialogs';
 import {saveSqlFile} from '@/utils/sqlFileTransfer';
 import {toErrorMessage} from '@/utils/errors';
 import {useAlert} from '@/hooks/useAlert';
+import {useProductionGuard} from '@/hooks/useProductionGuard';
 import {useToast} from '@/hooks/useToast';
 import {getSavedQueryCopyName} from '@/utils/savedQueryNames';
 import {getSavedQueryExportFileName} from '@/utils/sqlFile';
@@ -214,7 +215,7 @@ export const ExplorerSidebar = ({
 }: ExplorerSidebarProps) => {
     const client = useTabularisClient();
     const platform = usePlatformCapabilities();
-    const ask = bindPlatformConfirm(platform);
+    const guardProductionWrite = useProductionGuard();
     const {openSchemaDiagram} = useSecondaryWindows();
     const {t} = useTranslation();
     const {settings} = useSettings();
@@ -336,6 +337,10 @@ export const ExplorerSidebar = ({
         dismissRecoveryNotice: dismissHistoryRecoveryNotice,
     } = useQueryHistory();
     const {showAlert} = useAlert();
+    /** Asks before a drop, and again when the connection is production. */
+    const ask: PlatformConfirmDialog = async (message, options) =>
+        (await confirmPlatformDialog(platform, message, options)) &&
+        (await guardProductionWrite(activeConnectionId));
     const {showToast} = useToast();
     const {pinsFor, isPinned: isObjectPinned, togglePin} = useExplorerPins(activeConnectionId);
     const navigate = useNavigate();
@@ -1024,6 +1029,7 @@ export const ExplorerSidebar = ({
         if (!routineDropConfirm) return;
         const {name, routineType, schema, database, identityArgs} = routineDropConfirm;
         setRoutineDropConfirm(null);
+        if (!(await guardProductionWrite(activeConnectionId))) return;
         try {
             await client.call('drop_routine', {
                 connectionId: activeConnectionId!,
@@ -4615,6 +4621,12 @@ export const ExplorerSidebar = ({
                                                       icon: RefreshCw,
                                                       action: async () => {
                                                           const mvName = contextMenu.id;
+                                                          if (
+                                                              !(await guardProductionWrite(
+                                                                  activeConnectionId,
+                                                              ))
+                                                          )
+                                                              return;
                                                           setRefreshingMatView(mvName);
                                                           try {
                                                               await client.call(

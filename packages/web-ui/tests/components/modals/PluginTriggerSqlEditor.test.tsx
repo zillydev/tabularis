@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
     editorValue: undefined as string | undefined,
     editorMounted: vi.fn(),
 }));
+vi.mock('@/hooks/useProductionGuard', () => ({useProductionGuard: () => async () => true}));
 vi.mock('@/hooks/useTabularisClient', () => ({useTabularisClient: () => mocks}));
 vi.mock('@/hooks/useDatabase', () => ({useDatabase: () => ({activeSchema: undefined})}));
 vi.mock('@/hooks/useAlert', () => ({useAlert: () => ({showAlert: vi.fn()})}));

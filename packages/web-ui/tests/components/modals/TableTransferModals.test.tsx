@@ -17,6 +17,7 @@ const mocks = vi.hoisted(() => ({
         readInputBlob: vi.fn().mockResolvedValue(new Blob(['-- Tabularis table export'])),
     },
 }));
+vi.mock('@/hooks/useProductionGuard', () => ({useProductionGuard: () => async () => true}));
 vi.mock('@/hooks/useTabularisClient', () => ({useTabularisClient: () => mocks}));
 vi.mock('@/hooks/usePlatformCapabilities', () => ({
     usePlatformCapabilities: () => mocks.platform,

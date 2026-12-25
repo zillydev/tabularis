@@ -6,6 +6,7 @@ import {Modal} from '@/components/ui/Modal';
 import {SqlEditorWrapper} from '@/components/ui/SqlEditorWrapper';
 import {useTabularisClient} from '@/hooks/useTabularisClient';
 import {useDatabase} from '@/hooks/useDatabase';
+import {useProductionGuard} from '@/hooks/useProductionGuard';
 import {quoteTableRef} from '@/utils/identifiers';
 import type {DriverCapabilities} from '@/types/plugins';
 import type {TriggerEditorModalProps} from './TriggerEditorModal';
@@ -35,6 +36,7 @@ export const PluginTriggerSqlEditor = ({
 }: TriggerEditorModalProps) => {
     const client = useTabularisClient();
     const {t} = useTranslation();
+    const guardProductionWrite = useProductionGuard();
     const titleId = useId();
     const editorRef = useRef<Pick<editor.IStandaloneCodeEditor, 'getValue'> | null>(null);
     const {activeSchema} = useDatabase();
@@ -90,6 +92,7 @@ export const PluginTriggerSqlEditor = ({
     const save = async () => {
         const statement = editorRef.current?.getValue() ?? sql;
         if (saving || loading || !statement.trim()) return;
+        if (!(await guardProductionWrite(connectionId, statement))) return;
         setSaving(true);
         setError(null);
         try {

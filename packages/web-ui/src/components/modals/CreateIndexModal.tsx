@@ -3,6 +3,7 @@ import {useTranslation} from 'react-i18next';
 import {X, Save, Loader2, ListTree, AlertTriangle} from 'lucide-react';
 import {SqlPreview} from '@/components/ui/SqlPreview';
 import {useDatabase} from '@/hooks/useDatabase';
+import {useProductionGuard} from '@/hooks/useProductionGuard';
 import {Modal} from '@/components/ui/Modal';
 import {useTabularisClient} from '@/hooks/useTabularisClient';
 
@@ -32,6 +33,7 @@ export const CreateIndexModal = ({
 }: CreateIndexModalProps) => {
     const client = useTabularisClient();
     const {t} = useTranslation();
+    const guardProductionWrite = useProductionGuard();
     const {activeSchema: connectionActiveSchema} = useDatabase();
     const activeSchema = schemaProp ?? connectionActiveSchema;
     const [indexName, setIndexName] = useState('');
@@ -131,6 +133,7 @@ export const CreateIndexModal = ({
                 ...(activeSchema ? {schema: activeSchema} : {}),
                 ...(database ? {database} : {}),
             });
+            if (!(await guardProductionWrite(connectionId, stmts))) return;
             for (const sql of stmts) {
                 await client.call('execute_query', {
                     connectionId,

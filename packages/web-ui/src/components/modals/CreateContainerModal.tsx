@@ -3,6 +3,7 @@ import {useTranslation} from 'react-i18next';
 import {Database, Layers, Loader2, X} from 'lucide-react';
 import {Modal} from '@/components/ui/Modal';
 import {useDatabase} from '@/hooks/useDatabase';
+import {useProductionGuard} from '@/hooks/useProductionGuard';
 import {useTabularisClient} from '@/hooks/useTabularisClient';
 import {toErrorMessage} from '@/utils/errors';
 import {
@@ -25,6 +26,7 @@ type FormProps = Omit<CreateContainerModalProps, 'isOpen'>;
 const ContainerForm = ({kind, database, onClose, onSuccess}: FormProps) => {
     const client = useTabularisClient();
     const {t} = useTranslation();
+    const guardProductionWrite = useProductionGuard();
     const {activeConnectionId, activeCapabilities, activeDriver} = useDatabase();
     const titleId = useId();
     const nameId = useId();
@@ -56,6 +58,7 @@ const ContainerForm = ({kind, database, onClose, onSuccess}: FormProps) => {
             if (!trimmed) setError(t(`${ns}.nameRequired`));
             return;
         }
+        if (!(await guardProductionWrite(activeConnectionId, sql))) return;
         setBusy(true);
         setError('');
         try {

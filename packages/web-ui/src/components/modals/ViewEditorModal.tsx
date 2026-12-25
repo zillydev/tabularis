@@ -5,6 +5,7 @@ import type {OnMount} from '@monaco-editor/react';
 import {confirmPlatformDialog} from '@/platform/dialogs';
 import {usePlatformCapabilities} from '@/hooks/usePlatformCapabilities';
 import {useAlert} from '@/hooks/useAlert';
+import {useProductionGuard} from '@/hooks/useProductionGuard';
 import {extractEditableViewDefinition} from '@/utils/sql';
 import {formatSql} from '@/utils/sqlFormat';
 import {resolveSqlSyntax} from '@/utils/sqlSyntax';
@@ -40,6 +41,7 @@ export const ViewEditorModal = ({
     const {activeSchema: connectionActiveSchema, activeCapabilities} = useDatabase();
     const activeSchema = schemaProp ?? connectionActiveSchema;
     const {showAlert} = useAlert();
+    const guardProductionWrite = useProductionGuard();
     const [name, setName] = useState('');
     const [definition, setDefinition] = useState('');
     const [originalDefinition, setOriginalDefinition] = useState('');
@@ -136,6 +138,7 @@ export const ViewEditorModal = ({
             showAlert(t('views.definitionRequired'), {kind: 'error'});
             return;
         }
+        if (!(await guardProductionWrite(connectionId))) return;
 
         setSaving(true);
         setError(null);
