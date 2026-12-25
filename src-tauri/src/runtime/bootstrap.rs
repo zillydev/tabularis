@@ -79,6 +79,10 @@ pub async fn bootstrap_application(
         )
     })?;
 
+    // Before the config is loaded and could be saved without the levels.
+    if let Err(error) = crate::application::mcp_access_migration::migrate(&context) {
+        log::error!("MCP access levels could not be converted: {error}");
+    }
     let config = load_config(context.paths.config_dir());
     register_builtin_drivers().await;
 

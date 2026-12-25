@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use uuid::Uuid;
 
-const CONFIG_FILE: &str = "config.json";
+pub(super) const CONFIG_FILE: &str = "config.json";
 const KEYBINDINGS_FILE: &str = "keybindings.json";
 const PREFERENCES_DIR: &str = "preferences";
 
@@ -232,7 +232,7 @@ pub fn set_team_share_path(runtime: &RuntimeContext, path: Option<String>) -> Re
     update_config(runtime, |config| config.team_share_path = path).map(|_| ())
 }
 
-fn update_config(
+pub(super) fn update_config(
     runtime: &RuntimeContext,
     update: impl FnOnce(&mut AppConfig),
 ) -> Result<AppConfig, String> {
