@@ -6,9 +6,9 @@ import {useEditor} from '@/hooks/useEditor';
 import {useTabSwitcher} from '@/hooks/useTabSwitcher';
 import {createInitialTabState} from '@/utils/editor';
 
-const state = vi.hoisted(() => ({connectionId: 'one', enabled: true}));
+const state = vi.hoisted(() => ({connectionId: 'one', open: ['one', 'two'], enabled: true}));
 vi.mock('@/hooks/useDatabase', () => ({
-    useDatabase: () => ({activeConnectionId: state.connectionId}),
+    useDatabase: () => ({activeConnectionId: state.connectionId, openConnectionIds: state.open}),
 }));
 vi.mock('@tauri-apps/api/core', () => ({
     invoke: vi.fn(async (command: string, args: {connectionId?: string}) => {

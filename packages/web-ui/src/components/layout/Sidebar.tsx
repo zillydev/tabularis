@@ -30,6 +30,7 @@ import {ConnectionGroupItem} from './sidebar/ConnectionGroupItem';
 import {ConnectionGroupFolder} from './sidebar/ConnectionGroupFolder';
 import type {SidebarTab} from './ExplorerSidebar';
 import {LoadingState} from '@/components/ui/LoadingState';
+import {ConnectionEditorProvider} from '@/contexts/EditorProvider';
 import {PanelDatabaseProvider} from './PanelDatabaseProvider';
 import {DiscordCommunityCallout} from './sidebar/DiscordCommunityCallout';
 
@@ -468,13 +469,15 @@ export const Sidebar = () => {
                             </div>
                         }
                     >
-                        <ExplorerSidebar
-                            sidebarWidth={sidebarWidth}
-                            startResize={startResize}
-                            onCollapse={() => setIsExplorerCollapsed(true)}
-                            sidebarTab={sidebarTab}
-                            onSidebarTabChange={setSidebarTab}
-                        />
+                        <ConnectionEditorProvider>
+                            <ExplorerSidebar
+                                sidebarWidth={sidebarWidth}
+                                startResize={startResize}
+                                onCollapse={() => setIsExplorerCollapsed(true)}
+                                sidebarTab={sidebarTab}
+                                onSidebarTabChange={setSidebarTab}
+                            />
+                        </ConnectionEditorProvider>
                     </Suspense>
                 </PanelDatabaseProvider>
             )}

@@ -3,7 +3,7 @@ import {GripHorizontal, X} from 'lucide-react';
 import {useTranslation} from 'react-i18next';
 import clsx from 'clsx';
 import {PanelDatabaseProvider} from './PanelDatabaseProvider';
-import {EditorProvider} from '@/contexts/EditorProvider';
+import {ConnectionEditorProvider} from '@/contexts/EditorProvider';
 import {Editor} from '@/pages/Editor';
 import {useConnectionLayoutContext} from '@/hooks/useConnectionLayoutContext';
 import {useDatabase} from '@/hooks/useDatabase';
@@ -273,9 +273,9 @@ export const SplitPaneLayout = ({layout, connectionIds}: SplitView) => {
                         {/* Editor */}
                         <div className="flex-1 overflow-hidden min-h-0">
                             <PanelDatabaseProvider connectionId={connId}>
-                                <EditorProvider>
+                                <ConnectionEditorProvider>
                                     <Editor commandScopeId={connId} />
-                                </EditorProvider>
+                                </ConnectionEditorProvider>
                             </PanelDatabaseProvider>
                         </div>
                     </div>

@@ -9,6 +9,7 @@ import type {DriverCapabilities} from '@/types/plugins';
 const {database, client} = vi.hoisted(() => ({
     database: {
         activeConnectionId: 'first',
+        openConnectionIds: ['first', 'second'],
         connectionDataMap: {},
         activeDriver: 'plugin',
         activeCapabilities: null as Pick<

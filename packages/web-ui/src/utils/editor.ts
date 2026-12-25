@@ -26,14 +26,22 @@ export async function loadEditorPreferences(
 ): Promise<{tabs: Tab[]; activeTabId: string | null}> {
     if (!connectionId) return {tabs: [], activeTabId: null};
 
-    try {
-        const prefs = await client.call('load_editor_preferences', {connectionId});
-        const tabs = (prefs?.tabs || []).map(restoreTabFromStorage);
-        return {tabs, activeTabId: prefs?.active_tab_id || null};
-    } catch (e) {
-        console.error('Failed to load editor preferences', e);
-        return {tabs: [], activeTabId: null};
-    }
+    const prefs = await client.call('load_editor_preferences', {connectionId});
+    const tabs = (prefs?.tabs || []).map(restoreTabFromStorage);
+    return {tabs, activeTabId: prefs?.active_tab_id || null};
+}
+
+/** Saved tabs have no results, so a tab in memory that still matches its saved copy is kept. */
+export function keepUnchangedTabs(loaded: Tab[], inMemory: Tab[]): Tab[] {
+    // The backend returns object keys in alphabetical order.
+    const sortKeys = (_key: string, value: unknown) =>
+        value && typeof value === 'object' && !Array.isArray(value)
+            ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => (a < b ? -1 : 1)))
+            : value;
+    const stored = (tab: Tab) => JSON.stringify(cleanTabForStorage(tab), sortKeys);
+    return loaded.map(
+        (tab) => inMemory.find((t) => t.id === tab.id && stored(t) === stored(tab)) ?? tab,
+    );
 }
 
 /** @deprecated Use loadEditorPreferences instead */

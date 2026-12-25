@@ -1410,6 +1410,7 @@ describe('EditorProvider pinned tabs in storage (#1304)', () => {
                     {
                         value: {
                             activeConnectionId: 'conn-1',
+                            openConnectionIds: ['conn-1'],
                             activeDriver: 'mysql',
                             activeTable: null,
                             activeConnectionName: 'Test Connection',
@@ -1497,6 +1498,7 @@ describe('EditorProvider connection switching (#292)', () => {
                     {
                         value: {
                             activeConnectionId: conn.current,
+                            openConnectionIds: ['conn-1', 'conn-2'],
                             activeDriver: 'mysql',
                             activeTable: null,
                             activeConnectionName: 'Test Connection',
@@ -1587,6 +1589,7 @@ describe('EditorProvider reopen closed tab across connections (#866)', () => {
                 {
                     value: {
                         activeConnectionId: conn.current,
+                        openConnectionIds: ['conn-1', 'conn-2'],
                         activeDriver: 'mysql',
                         activeTable: null,
                         activeConnectionName: 'Test Connection',

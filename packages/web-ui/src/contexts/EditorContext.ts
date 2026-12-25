@@ -1,6 +1,7 @@
-import {createContext} from 'react';
+import {createContext, type Dispatch, type RefObject, type SetStateAction} from 'react';
 import type {Tab, TableSchema, QueryResultEntry} from '@/types/editor';
 import type {AutoRefreshSchedule} from '@/utils/autoRefresh';
+import type {ClosedTabsByConnection} from '@/utils/closedTabs';
 
 export interface AddTabOptions {
     /** Insert the new tab immediately after this id instead of appending it. */
@@ -68,3 +69,28 @@ export interface EditorContextType {
 }
 
 export const EditorContext = createContext<EditorContextType | undefined>(undefined);
+
+/** The tabs of every connection in this window, which its split panes edit too. */
+export interface EditorStore {
+    tabs: Tab[];
+    setTabs: Dispatch<SetStateAction<Tab[]>>;
+    tabsRef: RefObject<Tab[]>;
+    activeTabIds: Record<string, string>;
+    setActiveTabIds: Dispatch<SetStateAction<Record<string, string>>>;
+    closedTabs: ClosedTabsByConnection;
+    setClosedTabs: Dispatch<SetStateAction<ClosedTabsByConnection>>;
+    closedTabsRef: RefObject<ClosedTabsByConnection>;
+    recentTabs: RefObject<Record<string, string[]>>;
+    previewTabs: RefObject<Record<string, string | null>>;
+    getAutoRefreshSchedule: (tabId: string) => AutoRefreshSchedule;
+    /** Connections whose tabs were read from the file, with what was last saved. */
+    loadedConnectionsRef: RefObject<Map<string, {tabs: Tab[]; activeTabId: string | null} | null>>;
+    /** Ids of the tabs added to a connection before its saved tabs were read. */
+    addedBeforeLoadRef: RefObject<Map<string, Set<string>>>;
+    /** Connections on screen, once for each provider that shows them. */
+    shownConnectionIds: string[];
+    /** Marks a connection as on screen until the returned function is called. */
+    showConnection: (connectionId: string) => () => void;
+}
+
+export const EditorStoreContext = createContext<EditorStore | undefined>(undefined);

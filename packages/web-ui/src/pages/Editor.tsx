@@ -463,6 +463,10 @@ interface EditorProps {
     commandScopeId?: string;
 }
 
+// Outside the component, because a run can outlive the editor that started it
+// and must not replace a newer run in the one that shows the tab next.
+const queryGenerations: Record<string, number> = {};
+
 export const Editor = ({commandScopeId}: EditorProps) => {
     const client = useTabularisClient();
     const platform = usePlatformCapabilities();
@@ -1334,7 +1338,7 @@ export const Editor = ({commandScopeId}: EditorProps) => {
     // fetchPkColumn response can detect it's stale (e.g. cursor-driven runs on
     // two different statements/tables in quick succession) and skip applying
     // its (now wrong-table) column metadata over the newer run's.
-    const queryGenerationRef = useRef<Record<string, number>>({});
+    const queryGenerationRef = useRef(queryGenerations);
     const activeQueryRequestIdsRef = useRef<Set<string>>(new Set());
     // A reload that would throw away unsaved grid edits waits here for the
     // user's answer, and `proceed` runs it once they agree (#1793).

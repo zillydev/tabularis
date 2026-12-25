@@ -3,7 +3,11 @@ import {beforeEach, describe, expect, it, vi} from 'vitest';
 import {EditorProvider} from '@/contexts/EditorProvider';
 import {useEditor} from '@/hooks/useEditor';
 const {database, call} = vi.hoisted(() => ({
-    database: {activeConnectionId: null as string | null, activeDriver: 'neon'},
+    database: {
+        activeConnectionId: null as string | null,
+        openConnectionIds: ['source'],
+        activeDriver: 'neon',
+    },
     call: vi.fn(),
 }));
 vi.mock('@/hooks/useDatabase', () => ({useDatabase: () => database}));

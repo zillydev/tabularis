@@ -51,6 +51,7 @@ type SortColumn = NonNullable<ComponentProps<typeof DataGridType>['onSort']>;
 
 const mocks = vi.hoisted(() => ({
     connectionId: 'connection-1',
+    openConnectionIds: ['connection-1'],
     guard: vi.fn().mockResolvedValue(true),
     noop: vi.fn(),
     alert: vi.fn(),
@@ -82,6 +83,7 @@ vi.mock('@/hooks/useDatabase', () => ({
     useDatabase: () =>
         useContext(DatabaseContext) ?? {
             activeConnectionId: mocks.connectionId,
+            openConnectionIds: mocks.openConnectionIds,
             connectionDataMap: {},
             activeDriver: mocks.driver,
             activeSchema: 'public',
@@ -398,6 +400,7 @@ describe('visual query keyboard and connection isolation', () => {
         const Bravo = connection(database, table, loaded);
         const root = {
             activeConnectionId: 'Alpha',
+            openConnectionIds: ['Alpha', 'Bravo'],
             connections: [],
             connectionDataMap: {Alpha, Bravo},
             nestedDatabaseDataMap: Alpha.nestedDatabaseDataMap,
@@ -405,7 +408,9 @@ describe('visual query keyboard and connection isolation', () => {
         return (
             <DatabaseContext.Provider value={root as unknown as DatabaseContextType}>
                 <ConnectionLayoutContext.Provider value={layout}>
-                    <SplitPaneLayout {...split} />
+                    <EditorProvider>
+                        <SplitPaneLayout {...split} />
+                    </EditorProvider>
                 </ConnectionLayoutContext.Provider>
             </DatabaseContext.Provider>
         );

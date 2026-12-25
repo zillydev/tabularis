@@ -7,7 +7,10 @@ import {useEditor} from '@/hooks/useEditor';
 import {usePluginWorkspace} from '@/hooks/usePluginWorkspace';
 
 const {database, connection, call} = vi.hoisted(() => ({
-    database: {activeConnectionId: 'connection-1'},
+    database: {
+        activeConnectionId: 'connection-1',
+        openConnectionIds: ['connection-1', 'connection-2'],
+    },
     connection: {connectionId: 'connection-1'},
     call: vi.fn().mockResolvedValue(null),
 }));

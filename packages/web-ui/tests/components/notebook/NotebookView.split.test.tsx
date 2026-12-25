@@ -69,6 +69,7 @@ vi.mock('@/components/ui/LazyMonaco', () => ({
 const connection = {driver: 'sqlite', capabilities: {sql_dialect: 'sqlite', identifier_quote: '"'}};
 const database = {
     connections: [],
+    openConnectionIds: ['A', 'B', 'C'],
     getConnectionData: () => connection,
     connectionDataMap: {A: connection, B: connection, C: connection},
     materializedViews: [],
@@ -99,7 +100,9 @@ function SplitEditor() {
             {split ? (
                 <>
                     <button onClick={layout.hideSplitView}>Switch to C</button>
-                    <SplitPaneLayout {...split} />
+                    <EditorProvider>
+                        <SplitPaneLayout {...split} />
+                    </EditorProvider>
                 </>
             ) : (
                 <PanelDatabaseProvider connectionId="C">
