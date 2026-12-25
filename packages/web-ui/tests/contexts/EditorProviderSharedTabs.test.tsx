@@ -30,10 +30,7 @@ const result = {columns: ['id'], rows: [[1]], affected_rows: 0};
 const saves = () =>
     call.mock.calls
         .filter(([command]) => command === 'save_editor_preferences')
-        .map(
-            ([, args]) =>
-                args as {connectionId: string; preferences: {tabs: StoredTab[]}},
-        );
+        .map(([, args]) => args as {connectionId: string; preferences: {tabs: StoredTab[]}});
 const released = () =>
     call.mock.calls
         .filter(([command]) => command === 'release_query_session')
@@ -84,11 +81,7 @@ describe('EditorProvider when a connection is opened again', () => {
         act(() => editor.current.updateTab('c', {result}));
 
         await show('conn-2', ['conn-2']);
-        stored = [
-            storedTab('b', 'edited elsewhere'),
-            storedTab('c', 'SELECT 1'),
-            storedTab('d'),
-        ];
+        stored = [storedTab('b', 'edited elsewhere'), storedTab('c', 'SELECT 1'), storedTab('d')];
         await show('conn-1', ['conn-2', 'conn-1']);
 
         expect(editor.current.tabs.map((t) => t.id)).toEqual(['b', 'c', 'd']);
@@ -150,8 +143,7 @@ describe('EditorProvider when a connection is opened again', () => {
             let finishLoad = () => {};
             call.mockReturnValueOnce(
                 new Promise((resolve) => {
-                    finishLoad = () =>
-                        resolve({tabs: saved, active_tab_id: saved[0]?.id ?? null});
+                    finishLoad = () => resolve({tabs: saved, active_tab_id: saved[0]?.id ?? null});
                 }),
             );
             const {result: editor, show} = renderEditor();
@@ -172,7 +164,11 @@ describe('EditorProvider when a connection is opened again', () => {
                 [id, 'SELECT 2'],
             ]);
             expect(editor.current.activeTabId).toBe(id);
-            expect(saves().at(-1)?.preferences.tabs.map((t) => t.id)).toEqual(['a', id]);
+            expect(
+                saves()
+                    .at(-1)
+                    ?.preferences.tabs.map((t) => t.id),
+            ).toEqual(['a', id]);
         });
 
         it('does not open a blank tab next to it when none are saved', async () => {

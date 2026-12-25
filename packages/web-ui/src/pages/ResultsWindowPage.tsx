@@ -203,9 +203,7 @@ export const ResultsWindowPage = () => {
                     copyFormat={payload.copyFormat}
                     csvDelimiter={payload.csvDelimiter}
                     csvIncludeHeaders={payload.csvIncludeHeaders}
-                    onPageChange={(page) =>
-                        send({type: 'run-query-page', query: payload.query, page})
-                    }
+                    onPageChange={(page) => send({type: 'run-query-page', page})}
                     allowChart
                 />
             ) : (

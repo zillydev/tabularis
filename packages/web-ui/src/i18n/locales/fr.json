@@ -2480,6 +2480,8 @@
     "saveThisQuery": "Enregistrer cette requête",
     "noValidQueries": "Aucune requête valide trouvée",
     "queryFailed": "Échec de la requête.",
+    "runAgainFirst": "Tabularis ne sait pas quelle instruction a produit ce résultat. Exécutez-la d'abord à nouveau.",
+    "notRepeated": "Cette instruction peut modifier des données ; elle n'est donc pas répétée automatiquement.",
     "dangerousQueryTitle": "Exécuter sans clause WHERE ?",
     "dangerousQueryMessage": "Cette instruction affectera toutes les lignes de la table car elle ne comporte pas de clause WHERE. Cette action est irréversible.",
     "dangerousQueryConfirm": "Exécuter quand même",

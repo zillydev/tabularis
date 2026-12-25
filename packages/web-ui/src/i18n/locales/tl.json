@@ -2430,6 +2430,8 @@
     "saveThisQuery": "I-save ang query na ito",
     "noValidQueries": "Walang valid na query na nahanap",
     "queryFailed": "Nabigo ang query.",
+    "runAgainFirst": "Hindi alam ng Tabularis kung aling statement ang gumawa ng resultang ito. Patakbuhin muna itong muli.",
+    "notRepeated": "Maaaring baguhin ng statement na ito ang data, kaya hindi ito awtomatikong inuulit.",
     "dangerousQueryTitle": "Patakbuhin nang walang WHERE clause?",
     "dangerousQueryMessage": "Aapektuhan ng statement na ito ang bawat row sa table dahil walang WHERE clause. Hindi na ito maaaring bawiin.",
     "dangerousQueryConfirm": "Patakbuhin pa rin",

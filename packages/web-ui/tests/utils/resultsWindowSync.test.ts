@@ -166,10 +166,10 @@ describe('applyAction', () => {
         };
     }
 
-    it('dispatches run-query-page with query and page', () => {
+    it('dispatches run-query-page with the page', () => {
         const h = makeHandlers();
-        applyAction({type: 'run-query-page', query: 'SELECT 1', page: 3}, h);
-        expect(h.onRunQueryPage).toHaveBeenCalledWith('SELECT 1', 3);
+        applyAction({type: 'run-query-page', page: 3}, h);
+        expect(h.onRunQueryPage).toHaveBeenCalledWith(3);
     });
 
     it('dispatches page-change with entry id and page', () => {

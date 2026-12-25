@@ -2473,6 +2473,8 @@
     "saveThisQuery": "Salva questa query",
     "noValidQueries": "Nessuna query valida trovata",
     "queryFailed": "Esecuzione query fallita.",
+    "runAgainFirst": "Tabularis non sa quale istruzione ha prodotto questo risultato. Eseguila di nuovo prima.",
+    "notRepeated": "Questa istruzione può modificare i dati, quindi non viene ripetuta automaticamente.",
     "dangerousQueryTitle": "Eseguire senza clausola WHERE?",
     "dangerousQueryMessage": "Questa istruzione interesserà tutte le righe della tabella perché non ha una clausola WHERE. L'operazione non può essere annullata.",
     "dangerousQueryConfirm": "Esegui comunque",

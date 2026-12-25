@@ -2542,6 +2542,8 @@
     "saveThisQuery": "حفظ هذا الاستعلام",
     "noValidQueries": "لم يُعثر على استعلامات صالحة",
     "queryFailed": "فشل الاستعلام.",
+    "runAgainFirst": "لا يعرف Tabularis أي عبارة أنتجت هذه النتيجة. شغّلها مرة أخرى أولاً.",
+    "notRepeated": "قد تغيّر هذه العبارة البيانات، لذلك لا تتم إعادة تشغيلها تلقائيًا.",
     "dangerousQueryTitle": "هل تريد التشغيل دون عبارة WHERE؟",
     "dangerousQueryMessage": "ستؤثر هذه العبارة في كل صف في الجدول لأنها لا تحتوي على عبارة WHERE. لا يمكن التراجع عن ذلك.",
     "dangerousQueryConfirm": "التشغيل على أي حال",

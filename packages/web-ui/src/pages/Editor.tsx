@@ -231,6 +231,7 @@ import {
     findActiveEntry,
 } from '@/utils/multiResult';
 import {extractQueryParams, interpolateQueryParams} from '@/utils/queryParameters';
+import {isRepeatable} from '@/utils/repeatableStatement';
 import {formatDuration, formatTimingTooltip} from '@/utils/formatTime';
 import {useTimingLabels} from '@/hooks/useTimingLabels';
 import {useResultChartState} from '@/hooks/useResultChartState';
@@ -298,6 +299,7 @@ import {useSecondaryWindows} from '@/hooks/useSecondaryWindows';
 import type {
     BatchStatementResult,
     QueryResult,
+    QueryResultEntry,
     Tab,
     PendingInsertion,
     ForeignKey,
@@ -463,9 +465,10 @@ interface EditorProps {
     commandScopeId?: string;
 }
 
-// Outside the component, because a run can outlive the editor that started it
-// and must not replace a newer run in the one that shows the tab next.
+// Outside the component, because a run and its result can outlive the editor
+// that started it, and the one that shows the tab next continues from them.
 const queryGenerations: Record<string, number> = {};
+const lastRunQueries: Record<string, string> = {};
 
 export const Editor = ({commandScopeId}: EditorProps) => {
     const client = useTabularisClient();
@@ -1331,7 +1334,7 @@ export const Editor = ({commandScopeId}: EditorProps) => {
     const [hasPendingSqlFileClose, setHasPendingSqlFileClose] = useState(false);
     // Last executed SQL per tab — used to preserve the loaded row count across
     // pagination of the SAME query while resetting it when the query changes.
-    const lastRunQueryRef = useRef<Record<string, string>>({});
+    const lastRunQueryRef = useRef(lastRunQueries);
     // Database/schema the tab's foreign keys were last loaded for.
     const fkNamespaceRef = useRef<Record<string, string>>({});
     // Bumped on every runQuery call per tab so a slower, earlier run's async
@@ -1927,6 +1930,32 @@ export const Editor = ({commandScopeId}: EditorProps) => {
         }
     }, [client, activeConnectionId, updateActiveTab]);
 
+    // Asked before anything runs again that the user did not just ask to run.
+    const mayRepeat = useCallback(
+        (query: string, result: QueryResult | null) => {
+            if (isRepeatable(query, activeDialect, !!result?.pagination)) return true;
+            showToast(t('editor.notRepeated'), {kind: 'warning'});
+            return false;
+        },
+        [activeDialect, showToast, t],
+    );
+
+    // The statement behind a console's result. The editor text can stand in only as
+    // a single statement: it may hold others the user never chose to run.
+    const statementToRepeat = useCallback(
+        (tab: Tab): string | null => {
+            const query =
+                lastRunQueryRef.current[tab.id] ??
+                (splitQueries(tab.query, activeDialect).length === 1 ? tab.query : null);
+            if (!query) {
+                showToast(t('editor.runAgainFirst'), {kind: 'warning'});
+                return null;
+            }
+            return mayRepeat(query, tab.result) ? query : null;
+        },
+        [activeDialect, mayRepeat, showToast, t],
+    );
+
     const runQuery = useCallback(
         async (
             sql?: string,
@@ -2046,15 +2075,23 @@ export const Editor = ({commandScopeId}: EditorProps) => {
                 // (results panel, params modal) — it belongs to whatever tab is active here.
                 const isDetached = detachedTabIdsRef.current.has(targetTabId);
 
-                // Prefer the exact statement that produced the tab's current result
-                // over the raw editor buffer — the buffer can hold several statements
-                // (e.g. cursor-driven Run on one of several in the same tab), and
-                // callers like pagination/refresh that omit `sql` mean "re-run what's
-                // currently shown", not "run everything in the editor".
-                let textToRun =
-                    sql?.trim() || lastRunQueryRef.current[targetTabId] || targetTab?.query;
+                // Callers like pagination and refresh omit `sql`, which means "re-run
+                // what's currently shown", not "run everything in the editor".
+                let textToRun = sql?.trim() || targetTab.query;
+                if (!sql?.trim() && targetTab.type !== 'table') {
+                    const shown = statementToRepeat(targetTab);
+                    if (!shown) {
+                        // The edits are saved, so they must not stay staged for a second save.
+                        if (preservePendingChanges) {
+                            updateTab(targetTabId, {isLoading: false, ...preservePendingChanges});
+                        }
+                        onDeclined?.();
+                        return true;
+                    }
+                    textToRun = shown;
+                }
                 // For Table Tabs, reconstruct query if filter/sort are present
-                if (targetTab?.type === 'table' && targetTab.activeTable) {
+                if (targetTab.type === 'table' && targetTab.activeTable) {
                     const effectiveSchema =
                         activeCapabilities?.schemas === true ? targetTab.schema : undefined;
                     const tabForQuery = {...targetTab, schema: effectiveSchema};
@@ -2409,6 +2446,10 @@ export const Editor = ({commandScopeId}: EditorProps) => {
                     if (backgroundRefresh && (!latestTab || !canApplyRefresh(latestTab)))
                         return false;
                     if (queryGenerationRef.current[targetTabId] === generation) {
+                        // A refresh would replace the error with an earlier statement's rows.
+                        if (lastRunQueryRef.current[targetTabId] !== textToRun) {
+                            delete lastRunQueryRef.current[targetTabId];
+                        }
                         updateTab(targetTabId, (tab) =>
                             backgroundRefresh && !canApplyRefresh(tab)
                                 ? {}
@@ -2471,6 +2512,7 @@ export const Editor = ({commandScopeId}: EditorProps) => {
             settings.resultPageSize,
             settings.notifyLongQueries,
             settings.notifyLongQueriesThresholdSec,
+            statementToRepeat,
             fetchPkColumn,
             t,
             activeDriver,
@@ -2552,6 +2594,7 @@ export const Editor = ({commandScopeId}: EditorProps) => {
             queryGenerationRef.current[targetTabId] = generation;
             const isCurrentRun = () => queryGenerationRef.current[targetTabId] === generation;
             const entries = createResultEntries(targetTabId, queries);
+            delete lastRunQueryRef.current[targetTabId];
 
             setIsResultsCollapsed(false);
             showPinnedResult(targetTabId, false);
@@ -3012,6 +3055,16 @@ export const Editor = ({commandScopeId}: EditorProps) => {
                 });
             }
 
+            // This editor may be gone and its copy of the tab old, and entry ids are
+            // reused by the tab's next batch, which this page must not touch.
+            const generation = queryGenerationRef.current[targetTabId];
+            const patchShownEntry = (partial: Partial<QueryResultEntry>) => {
+                if (queryGenerationRef.current[targetTabId] !== generation) return;
+                updateTab(targetTabId, ({results}) =>
+                    results ? {results: updateResultEntry(results, entryId, partial)} : {},
+                );
+            };
+
             const queryRequestId = createRequestId();
             activeQueryRequestIdsRef.current.add(queryRequestId);
             try {
@@ -3032,42 +3085,29 @@ export const Editor = ({commandScopeId}: EditorProps) => {
                 );
                 const end = performance.now();
 
-                const latestTab = tabsRef.current.find((t) => t.id === targetTabId);
-                if (latestTab?.results) {
-                    const previousTotalRows = entry.result?.pagination?.total_rows ?? null;
-                    const resultWithCount =
-                        res.pagination &&
-                        res.pagination.total_rows === null &&
-                        previousTotalRows !== null
-                            ? {
-                                  ...res,
-                                  pagination: {
-                                      ...res.pagination,
-                                      total_rows: previousTotalRows,
-                                  },
-                              }
-                            : res;
+                const previousTotalRows = entry.result?.pagination?.total_rows ?? null;
+                const resultWithCount =
+                    res.pagination &&
+                    res.pagination.total_rows === null &&
+                    previousTotalRows !== null
+                        ? {
+                              ...res,
+                              pagination: {
+                                  ...res.pagination,
+                                  total_rows: previousTotalRows,
+                              },
+                          }
+                        : res;
 
-                    updateTab(targetTabId, {
-                        results: updateResultEntry(latestTab.results, entryId, {
-                            result: resultWithCount,
-                            executionTime: end - start,
-                            isLoading: false,
-                            page: pageNum,
-                        }),
-                    });
-                }
+                patchShownEntry({
+                    result: resultWithCount,
+                    executionTime: end - start,
+                    isLoading: false,
+                    page: pageNum,
+                });
             } catch (err) {
                 refreshAfterFailedRun(activeConnectionId, currentTab);
-                const latestTab = tabsRef.current.find((t) => t.id === targetTabId);
-                if (latestTab?.results) {
-                    updateTab(targetTabId, {
-                        results: updateResultEntry(latestTab.results, entryId, {
-                            error: toErrorMessage(err),
-                            isLoading: false,
-                        }),
-                    });
-                }
+                patchShownEntry({error: toErrorMessage(err), isLoading: false});
             } finally {
                 activeQueryRequestIdsRef.current.delete(queryRequestId);
             }
@@ -3083,6 +3123,18 @@ export const Editor = ({commandScopeId}: EditorProps) => {
             isManualCommit,
             refreshAfterFailedRun,
         ],
+    );
+
+    const pageResultEntry = useCallback(
+        (entryId: string, page: number, tabId?: string) => {
+            const entry = tabsRef.current
+                .find((t) => t.id === (tabId ?? activeTabIdRef.current))
+                ?.results?.find((r) => r.id === entryId);
+            // Pages of a saved result are cut from its rows; nothing runs again.
+            if (!entry || (!entry.snapshot && !mayRepeat(entry.query, entry.result))) return;
+            return runResultEntryPage(entryId, page, tabId);
+        },
+        [mayRepeat, runResultEntryPage],
     );
 
     const handlePageSizeChange = useCallback(
@@ -3121,8 +3173,7 @@ export const Editor = ({commandScopeId}: EditorProps) => {
         async (tabIdArg?: string) => {
             const tab = tabIdArg ? tabsRef.current.find((t) => t.id === tabIdArg) : activeTab;
             if (!tab?.result?.pagination || !activeConnectionId) return;
-            // Count the reconstructed filtered query, not tab.query (which omits the
-            // filter box's WHERE); LIMIT is dropped so it can't cap the count.
+            // LIMIT is dropped so it can't cap the count.
             const countTarget =
                 tab.type === 'table' && tab.activeTable
                     ? reconstructTableQuery(
@@ -3133,9 +3184,8 @@ export const Editor = ({commandScopeId}: EditorProps) => {
                           activeCapabilities ?? activeDriver ?? undefined,
                           {sortOverride: null, limitOverride: null},
                       )
-                    : // The editor buffer can hold several statements; count the one
-                      // whose result is shown.
-                      (lastRunQueryRef.current[tab.id] ?? tab.query);
+                    : statementToRepeat(tab);
+            if (!countTarget) return;
             // setIsCountLoading drives the spinner in the main window only; skip it for
             // a count triggered from a detached window (its own window owns its spinner).
             const isDetached = detachedTabIdsRef.current.has(tab.id);
@@ -3157,21 +3207,21 @@ export const Editor = ({commandScopeId}: EditorProps) => {
                         // Inside a transaction, count what the tab sees, uncommitted rows included.
                         sessionId: tabTransactionsRef.current.has(tab.id) ? tab.id : undefined,
                     });
-                    const latest = tabsRef.current.find((t) => t.id === tab.id) ?? tab;
-                    if (!latest.result?.pagination) return;
                     // Another statement may be shown by now; its total is not this one.
-                    if (
-                        tab.type !== 'table' &&
-                        (lastRunQueryRef.current[tab.id] ?? latest.query) !== countTarget
-                    ) {
+                    if (tab.type !== 'table' && lastRunQueryRef.current[tab.id] !== countTarget) {
                         return;
                     }
-                    updateTab(tab.id, {
-                        result: {
-                            ...latest.result,
-                            pagination: {...latest.result.pagination, total_rows: total},
-                        },
-                    });
+                    // This editor may be gone, so its copy of the tab can be old.
+                    updateTab(tab.id, ({result}) =>
+                        result?.pagination
+                            ? {
+                                  result: {
+                                      ...result,
+                                      pagination: {...result.pagination, total_rows: total},
+                                  },
+                              }
+                            : {},
+                    );
                 } finally {
                     if (!isDetached) setIsCountLoading(false);
                     if (tab.type === 'table') schedule.complete();
@@ -3187,6 +3237,7 @@ export const Editor = ({commandScopeId}: EditorProps) => {
             selectedDatabases,
             activeDriver,
             activeCapabilities,
+            statementToRepeat,
             updateTab,
             client,
             getAutoRefreshSchedule,
@@ -3364,9 +3415,8 @@ export const Editor = ({commandScopeId}: EditorProps) => {
                           activeCapabilities ?? activeDriver ?? undefined,
                           {limitOverride: null},
                       )
-                    : // The editor buffer can hold several statements or unresolved
-                      // parameters; the last run text is what produced this result.
-                      (lastRunQueryRef.current[tab.id] ?? tab.query);
+                    : statementToRepeat(tab);
+            if (!query) return null;
 
             const fetch = () =>
                 fetchAllRows(
@@ -3402,6 +3452,7 @@ export const Editor = ({commandScopeId}: EditorProps) => {
             isManualCommit,
             isMultiDb,
             selectedDatabases,
+            statementToRepeat,
         ],
     );
 
@@ -3410,7 +3461,7 @@ export const Editor = ({commandScopeId}: EditorProps) => {
             const tabId = tabIdArg ?? activeTabIdRef.current;
             const tab = tabsRef.current.find((t) => t.id === tabId);
             const entry = tab?.results?.find((r) => r.id === entryId);
-            if (!tab || !entry) return null;
+            if (!tab || !entry || !mayRepeat(entry.query, entry.result)) return null;
 
             return fetchAllRows(
                 entry.query,
@@ -3423,7 +3474,7 @@ export const Editor = ({commandScopeId}: EditorProps) => {
                 isManualCommit(tab),
             );
         },
-        [activeSchema, fetchAllRows, isManualCommit, isMultiDb, selectedDatabases],
+        [activeSchema, fetchAllRows, isManualCommit, isMultiDb, mayRepeat, selectedDatabases],
     );
 
     const copyAllRows = useCallback(
@@ -3491,8 +3542,8 @@ export const Editor = ({commandScopeId}: EditorProps) => {
                 void platform.publishRouteEvent(RESULTS_COPY_EVENT, payload);
             };
             return {
-                onRunQueryPage: (query, page) => runQuery(query, page, tabId),
-                onPageChange: (entryId, page) => runResultEntryPage(entryId, page, tabId),
+                onRunQueryPage: (page) => runQuery(undefined, page, tabId),
+                onPageChange: (entryId, page) => pageResultEntry(entryId, page, tabId),
                 onRerunEntry: (entryId) => runResultEntryPage(entryId, 1, tabId),
                 onLoadCount: () => loadCount(tabId),
                 onCopyAllRows: () => sendCopyResult(fetchTabAllRows(tabId)),
@@ -3606,6 +3657,7 @@ export const Editor = ({commandScopeId}: EditorProps) => {
         csvDelimiter,
         csvIncludeHeaders,
         runQuery,
+        pageResultEntry,
         runResultEntryPage,
         loadCount,
         fetchTabAllRows,
@@ -4082,7 +4134,7 @@ export const Editor = ({commandScopeId}: EditorProps) => {
                 e.preventDefault();
                 const tab = tabsRef.current.find((t) => t.id === activeTabIdRef.current);
                 if (tab?.activeTable && !isPinnedResultShown(tab.id)) {
-                    runQuery(tab.query, tab.page);
+                    runQuery(undefined, tab.page);
                 }
                 return;
             }
@@ -6954,13 +7006,13 @@ export const Editor = ({commandScopeId}: EditorProps) => {
         const effectiveSchema = activeCapabilities?.schemas === true ? activeTab.schema : undefined;
         const tabForQuery = {...activeTab, schema: effectiveSchema};
         // On a multi-result tab, re-run only the active statement.
+        if (activeResultEntry && !mayRepeat(activeResultEntry.query, activeResultEntry.result))
+            return;
         const query = activeResultEntry
             ? activeResultEntry.query
             : activeTab.type === 'table' && activeTab.activeTable
               ? reconstructTableQuery(tabForQuery, activeCapabilities ?? activeDriver ?? undefined)
-              : // The editor buffer can hold several statements; export the one
-                // whose result is shown.
-                (lastRunQueryRef.current[activeTab.id] ?? activeTab.query);
+              : statementToRepeat(activeTab);
 
         if (!query || !query.trim()) return;
 
@@ -8306,7 +8358,7 @@ export const Editor = ({commandScopeId}: EditorProps) => {
                                     updateTab(activeTab.id, {activeResultId: entryId})
                                 }
                                 onRerunEntry={(entryId) => runResultEntryPage(entryId, 1)}
-                                onPageChange={runResultEntryPage}
+                                onPageChange={pageResultEntry}
                                 onCopyAllRows={(entryId) => copyAllRows(fetchEntryAllRows(entryId))}
                                 onCloseEntry={(entryId) => {
                                     scrollTopByEntryKeyRef.current.delete(

@@ -2440,6 +2440,8 @@
     "saveThisQuery": "Lưu truy vấn này",
     "noValidQueries": "Không tìm thấy truy vấn hợp lệ",
     "queryFailed": "Truy vấn thất bại.",
+    "runAgainFirst": "Tabularis không biết câu lệnh nào đã tạo ra kết quả này. Hãy chạy lại câu lệnh đó trước.",
+    "notRepeated": "Câu lệnh này có thể thay đổi dữ liệu nên không được tự động chạy lại.",
     "dangerousQueryTitle": "Chạy khi không có mệnh đề WHERE?",
     "dangerousQueryMessage": "Câu lệnh này sẽ tác động tới mọi dòng trong bảng vì không có mệnh đề WHERE. Không thể hoàn tác.",
     "dangerousQueryConfirm": "Vẫn chạy",

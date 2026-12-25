@@ -2456,6 +2456,8 @@
     "saveThisQuery": "Simpan kueri ini",
     "noValidQueries": "Tidak ada kueri yang valid",
     "queryFailed": "Kueri gagal.",
+    "runAgainFirst": "Tabularis tidak tahu pernyataan mana yang menghasilkan hasil ini. Jalankan kembali terlebih dahulu.",
+    "notRepeated": "Pernyataan ini mungkin mengubah data, sehingga tidak diulang secara otomatis.",
     "dangerousQueryTitle": "Jalankan tanpa klausa WHERE?",
     "dangerousQueryMessage": "Pernyataan ini akan memengaruhi setiap baris di tabel karena tidak memiliki klausa WHERE. Tindakan ini tidak dapat dibatalkan.",
     "dangerousQueryConfirm": "Tetap jalankan",

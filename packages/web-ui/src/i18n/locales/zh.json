@@ -2391,6 +2391,8 @@
     "saveThisQuery": "保存此查询",
     "noValidQueries": "未找到有效查询",
     "queryFailed": "查询失败。",
+    "runAgainFirst": "无法确定此结果由哪条语句产生。请先重新运行该语句。",
+    "notRepeated": "此语句可能会修改数据，因此不会自动重复执行。",
     "dangerousQueryTitle": "不带 WHERE 子句执行？",
     "dangerousQueryMessage": "此语句没有 WHERE 子句，将影响表中的所有行。此操作无法撤销。",
     "dangerousQueryConfirm": "仍然执行",

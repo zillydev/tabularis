@@ -2449,6 +2449,8 @@
     "saveThisQuery": "儲存此查詢",
     "noValidQueries": "找不到有效查詢",
     "queryFailed": "查詢失敗。",
+    "runAgainFirst": "無法確定此結果由哪條陳述式產生。請先重新執行該陳述式。",
+    "notRepeated": "此陳述式可能會修改資料，因此不會自動重複執行。",
     "dangerousQueryTitle": "不帶 WHERE 子句執行？",
     "dangerousQueryMessage": "此語句沒有 WHERE 子句，將影響資料表中的所有列。此操作無法復原。",
     "dangerousQueryConfirm": "仍然執行",

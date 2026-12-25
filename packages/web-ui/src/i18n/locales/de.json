@@ -2426,6 +2426,8 @@
     "saveThisQuery": "Diese Abfrage speichern",
     "noValidQueries": "Keine gültigen Abfragen gefunden",
     "queryFailed": "Abfrage fehlgeschlagen.",
+    "runAgainFirst": "Tabularis weiß nicht, welche Anweisung dieses Ergebnis geliefert hat. Führe sie zuerst erneut aus.",
+    "notRepeated": "Diese Anweisung ändert möglicherweise Daten und wird deshalb nicht automatisch wiederholt.",
     "dangerousQueryTitle": "Ohne WHERE-Klausel ausführen?",
     "dangerousQueryMessage": "Diese Anweisung betrifft alle Zeilen der Tabelle, da keine WHERE-Klausel vorhanden ist. Dies kann nicht rückgängig gemacht werden.",
     "dangerousQueryConfirm": "Trotzdem ausführen",

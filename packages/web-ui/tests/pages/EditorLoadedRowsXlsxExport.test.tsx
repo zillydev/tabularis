@@ -344,16 +344,17 @@ describe('Export scope the menu starts on', () => {
         expect(scopeRadio('Loaded')).not.toBeChecked();
     });
 
-    it('streams a result cut without paging once All rows is picked', async () => {
-        await openExportMenu(cappedWriteTab());
+    it.each([
+        ['streams a read', 'WITH s AS (SELECT * FROM sales) SELECT region, revenue FROM s', 1],
+        ['does not run a write again', cappedWriteTab().query, 0],
+    ])('%s cut without paging once All rows is picked', async (_name, query, runs) => {
+        await openExportMenu({...cappedWriteTab(), query});
         await act(async () => {
             scopeRadio('All').click();
         });
         await clickFormat('CSV');
 
-        expect(streamedQueries()).toEqual([
-            'UPDATE sales SET revenue = revenue + 1 RETURNING region, revenue',
-        ]);
+        expect(streamedQueries()).toEqual(runs ? [query] : []);
         expect(writtenFiles()).toEqual([]);
     });
 

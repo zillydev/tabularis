@@ -2459,6 +2459,8 @@
     "saveThisQuery": "Salvar esta consulta",
     "noValidQueries": "Nenhuma consulta válida encontrada",
     "queryFailed": "A consulta falhou.",
+    "runAgainFirst": "O Tabularis não sabe qual instrução produziu este resultado. Execute-a novamente primeiro.",
+    "notRepeated": "Esta instrução pode alterar dados, por isso não é repetida automaticamente.",
     "dangerousQueryTitle": "Executar sem uma cláusula WHERE?",
     "dangerousQueryMessage": "Esta instrução afetará todas as linhas da tabela porque não tem cláusula WHERE. Isso não pode ser desfeito.",
     "dangerousQueryConfirm": "Executar mesmo assim",

@@ -2569,6 +2569,8 @@
     "saveThisQuery": "Guardar esta consulta",
     "noValidQueries": "No se encontraron consultas válidas",
     "queryFailed": "La consulta falló.",
+    "runAgainFirst": "Tabularis no sabe qué sentencia produjo este resultado. Vuelve a ejecutarla primero.",
+    "notRepeated": "Esta sentencia puede modificar datos, por lo que no se repite automáticamente.",
     "dangerousQueryTitle": "¿Ejecutar sin cláusula WHERE?",
     "dangerousQueryMessage": "Esta sentencia afectará a todas las filas de la tabla porque no tiene una cláusula WHERE. Esta acción no se puede deshacer.",
     "dangerousQueryConfirm": "Ejecutar de todos modos",

@@ -2428,6 +2428,8 @@
     "saveThisQuery": "このクエリを保存",
     "noValidQueries": "有効なクエリが見つかりません",
     "queryFailed": "クエリが失敗しました。",
+    "runAgainFirst": "この結果を生成したステートメントが不明です。先にもう一度実行してください。",
+    "notRepeated": "このステートメントはデータを変更する可能性があるため、自動的には再実行されません。",
     "dangerousQueryTitle": "WHERE句なしで実行しますか？",
     "dangerousQueryMessage": "このステートメントにはWHERE句がないため、テーブルのすべての行に影響します。この操作は元に戻せません。",
     "dangerousQueryConfirm": "実行する",

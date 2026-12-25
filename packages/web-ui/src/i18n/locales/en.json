@@ -2478,6 +2478,8 @@
     "saveThisQuery": "Save this query",
     "noValidQueries": "No valid queries found",
     "queryFailed": "Query failed.",
+    "runAgainFirst": "Tabularis doesn't know which statement produced this result. Run it again first.",
+    "notRepeated": "This statement may change data, so it isn't repeated automatically.",
     "dangerousQueryTitle": "Run without a WHERE clause?",
     "dangerousQueryMessage": "This statement will affect every row in the table because it has no WHERE clause. This cannot be undone.",
     "dangerousQueryConfirm": "Run anyway",

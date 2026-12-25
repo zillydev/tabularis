@@ -79,7 +79,7 @@ export type ResultsCopyPayload = ({tabId: string} & CopiedRows) | {tabId: string
 
 /** Actions the detached window forwards to the main window. */
 export type ResultsWindowAction =
-    | {type: 'run-query-page'; query: string; page: number}
+    | {type: 'run-query-page'; page: number}
     | {type: 'page-change'; entryId: string; page: number}
     | {type: 'select-result'; entryId: string}
     | {type: 'rerun-entry'; entryId: string}
@@ -102,7 +102,7 @@ export interface ResultsActionEnvelope {
 
 /** Handlers the main window wires to its existing result operations. */
 export interface ResultsWindowActionHandlers {
-    onRunQueryPage: (query: string, page: number) => void;
+    onRunQueryPage: (page: number) => void;
     onPageChange: (entryId: string, page: number) => void;
     onSelectResult: (entryId: string) => void;
     onRerunEntry: (entryId: string) => void;
@@ -185,7 +185,7 @@ export function applyAction(
 ): void {
     switch (action.type) {
         case 'run-query-page':
-            handlers.onRunQueryPage(action.query, action.page);
+            handlers.onRunQueryPage(action.page);
             break;
         case 'page-change':
             handlers.onPageChange(action.entryId, action.page);
