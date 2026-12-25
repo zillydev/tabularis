@@ -211,6 +211,7 @@ import {
     splitBatches,
     findStatementAtOffset,
     extractTableName,
+    relabelsTableColumns,
     getExplainableQueries,
     statementLabel,
     type Statement,
@@ -1844,6 +1845,7 @@ export const Editor = ({commandScopeId}: EditorProps) => {
             tabId?: string,
             tabSchema?: string,
             tabDatabase?: string,
+            consoleRun?: {sql: string; resultColumns: string[]},
         ) => {
             if (!activeConnectionId) return;
             const effectiveSchema = tabSchema ?? activeSchema;
@@ -1875,6 +1877,23 @@ export const Editor = ({commandScopeId}: EditorProps) => {
                         }),
                 ]);
                 if (isStale()) return;
+                if (
+                    targetId &&
+                    consoleRun &&
+                    relabelsTableColumns(
+                        consoleRun.sql,
+                        consoleRun.resultColumns,
+                        cols.map((c) => c.name),
+                    )
+                ) {
+                    // Without a table behind it the result is read-only.
+                    updateTab(targetId, {
+                        activeTable: null,
+                        pkColumns: null,
+                        columnMetadata: undefined,
+                    });
+                    return;
+                }
                 const pks = cols.filter((c) => c.is_pk).map((c) => c.name);
                 const autoInc = cols.filter((c) => c.is_auto_increment).map((c) => c.name);
                 const defaultVal = cols
@@ -2381,6 +2400,11 @@ export const Editor = ({commandScopeId}: EditorProps) => {
                                       executionTime: end - start,
                                       isLoading: false,
                                       activeTable: tableName || null,
+                                      // So does the key: another statement may show other
+                                      // values under the same column names.
+                                      ...(tab.type !== 'table' && !isSameQuery
+                                          ? {pkColumns: null, columnMetadata: undefined}
+                                          : {}),
                                       // FKs belong to the previous table until its metadata loads.
                                       ...(tab.activeTable !== (tableName || null) ||
                                       namespaceChanged
@@ -2406,6 +2430,9 @@ export const Editor = ({commandScopeId}: EditorProps) => {
                                 targetTabId,
                                 schema ?? undefined,
                                 targetTab?.database,
+                                currentTab?.type === 'table'
+                                    ? undefined
+                                    : {sql: textToRun, resultColumns: res.columns},
                             );
                         } else if (!tableName) {
                             updateTab(targetTabId, {pkColumns: null});

@@ -2,6 +2,7 @@ import {describe, it, expect} from 'vitest';
 import {
     splitQueries,
     extractTableName,
+    relabelsTableColumns,
     extractEditableViewDefinition,
     isExplainableQuery,
     isDataModifyingQuery,
@@ -163,6 +164,40 @@ describe('sql utils', () => {
                 {query: 'SELECT 1', index: 2},
                 {query: 'INSERT INTO t VALUES (1)', index: 4},
             ]);
+        });
+    });
+
+    describe('relabelsTableColumns', () => {
+        const table = ['id', 'parent_id', 'name'];
+
+        it.each([
+            ['SELECT * FROM t', table],
+            ['SELECT id, name FROM t', ['id', 'name']],
+            ['SELECT t.id, `t`.`name` FROM t', ['id', 'name']],
+            ['SELECT id AS id, NAME name FROM t', ['id', 'name']],
+            ['SELECT id, name AS title FROM t', ['id', 'title']],
+            ['SELECT *, upper(name) AS loud FROM t', [...table, 'loud']],
+            ["SELECT id, concat(name, ', ', id) AS label FROM t", ['id', 'label']],
+            ['SELECT TOP 10 * FROM t', table],
+            ['SELECT TOP (5) id FROM t', ['id']],
+        ])('keeps %s editable', (sql, columns) => {
+            expect(relabelsTableColumns(sql, columns, table)).toBe(false);
+        });
+
+        it.each([
+            ['SELECT parent_id AS id, name FROM t', ['id', 'name']],
+            ['SELECT parent_id id, name FROM t', ['id', 'name']],
+            ['SELECT parent_id AS "ID", name FROM t', ['ID', 'name']],
+            ['SELECT id, upper(name) AS name FROM t', ['id', 'name']],
+            ['SELECT (parent_id)::int, name FROM t', ['parent_id', 'name']],
+            ['SELECT parent_id AS id, t.* FROM t', ['id', ...table]],
+            ['SELECT *, parent_id AS id FROM t', [...table, 'id']],
+            ["SELECT 'x' AS id, name FROM t", ['id', 'name']],
+            ['SELECT a.*, parent_id AS id, b.* FROM t', table],
+            ['SELECT id, name FROM t', ['id']],
+            ['UPDATE t SET id = 1', []],
+        ])('refuses %s', (sql, columns) => {
+            expect(relabelsTableColumns(sql, columns, table)).toBe(true);
         });
     });
 

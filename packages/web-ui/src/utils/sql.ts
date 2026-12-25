@@ -359,10 +359,9 @@ export function extractTableName(sql: string, expectedSchema?: string | null): s
 
     // Only a FROM at the top level of the statement names the table; a FROM
     // inside a function call such as EXTRACT(YEAR FROM x) does not.
-    const ident = '[\\p{L}\\p{M}\\p{N}_$]';
-    const fromRe = new RegExp(`(?<!${ident})FROM(?!${ident})`, 'giu');
+    const ident = IDENTIFIER_CHAR;
     let fromEnd = -1;
-    for (const m of masked.matchAll(fromRe)) {
+    for (const m of masked.matchAll(FROM_RE)) {
         // Preserve conservative rejection of derived sources, including those
         // in scalar projections that can replace the displayed primary key.
         if (/^\s*\(/.test(masked.slice(m.index + m[0].length))) return null;
@@ -374,12 +373,7 @@ export function extractTableName(sql: string, expectedSchema?: string | null): s
 
     // Match an optionally schema-qualified identifier. Each identifier can be
     // quoted independently, for example `Ops`.`Addresses` or Ops.Addresses.
-    // A doubled quote inside a quoted name is an escaped quote. Unquoted names
-    // may contain any Unicode letter, combining mark or digit.
-    const name =
-        '(?:`(?:[^`]|``)+`|"(?:[^"]|"")+"|\'(?:[^\']|\'\')+\'|\\[(?:[^\\]]|\\]\\])+\\]|' +
-        ident +
-        '+)';
+    const name = IDENTIFIER;
     // Require a complete identifier. Unsupported dialect-specific characters
     // must never turn a valid table name into a different, shorter name.
     const boundary = '(?=\\s|[,;()]|$)';
@@ -416,21 +410,96 @@ export function extractTableName(sql: string, expectedSchema?: string | null): s
     if (!tailRe.test(masked.slice(nameRe.lastIndex))) return null;
     if (masked.replace(/;\s*$/, '').includes(';')) return null;
 
-    const unquote = (value: string | undefined): string | undefined => {
-        if (!value || !['`', '"', "'", '['].includes(value[0])) return value;
-        const quote = value[0] === '[' ? ']' : value[0];
-        return value
-            .slice(1, -1)
-            .split(quote + quote)
-            .join(quote);
-    };
-    const schema = unquote(fromMatch[1]);
-    const table = unquote(fromMatch[2]);
+    const schema = fromMatch[1] && unquoteIdentifier(fromMatch[1]);
+    const table = unquoteIdentifier(fromMatch[2]);
     if (!table) return null;
 
     if (schema && schema !== expectedSchema) return null;
 
     return table;
+}
+
+const IDENTIFIER_CHAR = '[\\p{L}\\p{M}\\p{N}_$]';
+const FROM_RE = new RegExp(`(?<!${IDENTIFIER_CHAR})FROM(?!${IDENTIFIER_CHAR})`, 'giu');
+/**
+ * A quoted or unquoted name. A doubled quote inside a quoted name is an
+ * escaped quote. Unquoted names may contain any Unicode letter, combining
+ * mark or digit.
+ */
+const IDENTIFIER =
+    '(?:`(?:[^`]|``)+`|"(?:[^"]|"")+"|\'(?:[^\']|\'\')+\'|\\[(?:[^\\]]|\\]\\])+\\]|' +
+    IDENTIFIER_CHAR +
+    '+)';
+
+function unquoteIdentifier(value: string): string {
+    if (!['`', '"', "'", '['].includes(value[0])) return value;
+    const quote = value[0] === '[' ? ']' : value[0];
+    return value
+        .slice(1, -1)
+        .split(quote + quote)
+        .join(quote);
+}
+
+const STAR_ITEM_RE = new RegExp(`^(?:${IDENTIFIER}\\s*\\.\\s*)*\\*$`, 'u');
+const COLUMN_ITEM_RE = new RegExp(
+    `^(?:${IDENTIFIER}\\s*\\.\\s*)*(${IDENTIFIER})(?:\\s+(?:AS\\s+)?${IDENTIFIER})?$`,
+    'iu',
+);
+
+/**
+ * Whether a single-table SELECT shows something else under the name of one of
+ * the table's columns, as `SELECT parent_id AS id` does: an edit would then
+ * address the wrong row or write the wrong column. `resultColumns` are the
+ * names the database gave the result. When the select list cannot be read,
+ * the answer is true.
+ */
+export function relabelsTableColumns(
+    sql: string,
+    resultColumns: readonly string[],
+    tableColumns: readonly string[],
+): boolean {
+    const lookup = maskSqlForTableLookup(sql);
+    const select = /^\s*SELECT\s+(?:ALL\s+|TOP\s*(?:\d+|\(\s*\d+\s*\))\s+(?:PERCENT\s+)?)?/i.exec(
+        lookup?.masked ?? '',
+    );
+    if (!lookup || !select) return true;
+    const {blanked, masked, depths} = lookup;
+    const from = [...masked.matchAll(FROM_RE)].find((match) => depths[match.index] === 0);
+    if (!from) return true;
+
+    const items: string[] = [];
+    let start = select[0].length;
+    for (let i = start; i <= from.index; i += 1) {
+        if (i === from.index || (masked[i] === ',' && depths[i] === 0)) {
+            items.push(blanked.slice(start, i).trim());
+            start = i + 1;
+        }
+    }
+    const isStar = (item: string) => STAR_ITEM_RE.test(item);
+    const stars = items.flatMap((item, index) => (isStar(item) ? [index] : []));
+    const firstStar = stars[0] ?? -1;
+    const lastStar = stars[stars.length - 1] ?? -1;
+    if (firstStar === -1 && items.length !== resultColumns.length) return true;
+
+    const names = new Set(tableColumns.map((column) => column.toLowerCase()));
+    return items.some((item, index) => {
+        if (isStar(item)) return false;
+        // A star stands for any number of columns, so an item after it is
+        // counted from the end, and one between two stars cannot be placed.
+        if (index > firstStar && index < lastStar) return true;
+        const position =
+            firstStar === -1 || index < firstStar
+                ? index
+                : resultColumns.length - (items.length - index);
+        const label = resultColumns[position]?.toLowerCase();
+        if (label === undefined) return true;
+        const source = COLUMN_ITEM_RE.exec(item)?.[1];
+        const showsOwnColumn =
+            source !== undefined &&
+            !source.startsWith("'") &&
+            unquoteIdentifier(source).toLowerCase() === label;
+        return !showsOwnColumn && names.has(label);
+    });
 }
 
 /**
