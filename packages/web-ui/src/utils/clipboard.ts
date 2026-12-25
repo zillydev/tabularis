@@ -32,9 +32,12 @@ export function rowToCSV(
     nullLabel: string = 'null',
     delimiter: string = ',',
 ): string {
-    return csvRecord(row, delimiter, (cell) =>
-        csvField(formatCellValue(cell, nullLabel), delimiter),
-    );
+    return csvRecord(row, delimiter, (cell) => {
+        const text = formatCellValue(cell, nullLabel);
+        // Quoted, a text that reads like the NULL label stays a text when pasted.
+        const isText = cell !== null && cell !== undefined;
+        return isText && text === nullLabel ? `"${text}"` : csvField(text, delimiter);
+    });
 }
 
 export function rowsToCSV(

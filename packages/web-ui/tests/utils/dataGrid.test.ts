@@ -2268,6 +2268,17 @@ describe('dataGrid utils', () => {
         ];
         const columns = ['city', 'note', 'mixed', 'other'];
 
+        it.each(['null', 'NULL', '', '\\N'])('tells NULL written as %j from the text', (label) => {
+            const copied = [
+                [null, 'null', label],
+                ['', 'NULL', null],
+            ];
+            for (const delimiter of [',', '\t']) {
+                const text = rowsToCSV(copied, label, delimiter);
+                expect(parsePasteMatrix(text, delimiter, undefined, label)).toEqual(copied);
+            }
+        });
+
         for (const delimiter of [',', ';', '|', '\t']) {
             for (const withHeaders of [false, true]) {
                 it(`round-trips text columns with ${JSON.stringify(delimiter)}${withHeaders ? ' and the header line' : ''}`, () => {

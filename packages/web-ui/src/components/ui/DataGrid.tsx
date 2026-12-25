@@ -4043,7 +4043,7 @@ export const DataGrid = React.memo(function DataGrid({
                 return !!colType && isJsonColumn(colType);
             };
             const matrix = stripHeaderRow(
-                parsePasteMatrix(text, csvDelimiter, isJsonPasteColumn),
+                parsePasteMatrix(text, csvDelimiter, isJsonPasteColumn, copyNullLabel),
                 visibleColumnNames,
                 viewAnchor.colIndex,
             );
@@ -4116,6 +4116,7 @@ export const DataGrid = React.memo(function DataGrid({
             columnTypeMap,
             pkColumnSet,
             csvDelimiter,
+            copyNullLabel,
             stageCellWrites,
             stagingCapability,
             showToast,

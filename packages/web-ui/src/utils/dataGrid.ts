@@ -1844,14 +1844,23 @@ export function focusEditorInput(
 export interface PasteTarget {
     rowIndex: number;
     colIndex: number;
-    value: string;
+    value: PastedCell;
 }
 
+/** A pasted value; null is SQL NULL. */
+type PastedCell = string | null;
+
 /** Splits one delimited line into cells, honoring double-quote escaping. */
-function splitDelimitedLine(line: string, delimiter: string): string[] {
-    const cells: string[] = [];
+function splitDelimitedLine(line: string, delimiter: string, nullLabel?: string): PastedCell[] {
+    const cells: PastedCell[] = [];
     let current = '';
     let inQuotes = false;
+    let hasQuotes = false;
+    const endCell = () => {
+        cells.push(!hasQuotes && current === nullLabel ? null : current);
+        current = '';
+        hasQuotes = false;
+    };
     for (let i = 0; i < line.length; i++) {
         const ch = line[i];
         if (ch === '"') {
@@ -1860,15 +1869,15 @@ function splitDelimitedLine(line: string, delimiter: string): string[] {
                 i++;
             } else {
                 inQuotes = !inQuotes;
+                hasQuotes = true;
             }
         } else if (ch === delimiter && !inQuotes) {
-            cells.push(current);
-            current = '';
+            endCell();
         } else {
             current += ch;
         }
     }
-    cells.push(current);
+    endCell();
     return cells;
 }
 
@@ -1902,8 +1911,10 @@ function isCsvQuotedJson(unquoted: string, delimiter?: string): boolean {
 function splitTabLine(
     line: string,
     keepQuotes?: (colIndex: number, unquoted: string) => boolean,
-): string[] {
-    const cells: string[] = [];
+    nullLabel?: string,
+): PastedCell[] {
+    const cells: PastedCell[] = [];
+    const pushUnquoted = (cell: string) => cells.push(cell === nullLabel ? null : cell);
     let pos = 0;
     for (;;) {
         if (line[pos] === '"') {
@@ -1918,10 +1929,10 @@ function splitTabLine(
         }
         const end = line.indexOf('\t', pos);
         if (end === -1) {
-            cells.push(line.slice(pos));
+            pushUnquoted(line.slice(pos));
             return cells;
         }
-        cells.push(line.slice(pos, end));
+        pushUnquoted(line.slice(pos, end));
         pos = end + 1;
     }
 }
@@ -1946,12 +1957,16 @@ function splitTabLine(
  * CSV copy's quoting of a JSON value (it needed quoting and is valid JSON),
  * so text copied from elsewhere, like the JSON string `"abc"`, keeps them.
  * Multi-line text split on a CSV delimiter is parsed as CSV in every column.
+ *
+ * `nullLabel` is how the grid's copy writes NULL: a cell that is exactly that,
+ * without quotes, is NULL. The copy quotes a text that reads the same.
  */
 export function parsePasteMatrix(
     text: string,
     delimiterHint?: string,
     isJsonColumn?: (colIndex: number) => boolean,
-): string[][] {
+    nullLabel?: string,
+): PastedCell[][] {
     if (!text) return [];
     const lines = text.replace(/\r\n?/g, '\n').split('\n');
     if (lines.length > 1 && lines[lines.length - 1] === '') lines.pop();
@@ -1962,11 +1977,11 @@ export function parsePasteMatrix(
         : undefined;
 
     if (lines.some((line) => line.includes('\t'))) {
-        return lines.map((line) => splitTabLine(line, keepQuotes));
+        return lines.map((line) => splitTabLine(line, keepQuotes, nullLabel));
     }
 
     if (lines.length === 1) {
-        return lines[0] === '' ? [] : [splitTabLine(lines[0], keepQuotes)];
+        return lines[0] === '' ? [] : [splitTabLine(lines[0], keepQuotes, nullLabel)];
     }
 
     const first = lines[0];
@@ -1984,9 +1999,9 @@ export function parsePasteMatrix(
         }
     }
     if (!delimiter) {
-        return lines.map((line) => splitTabLine(line, keepQuotes));
+        return lines.map((line) => splitTabLine(line, keepQuotes, nullLabel));
     }
-    return lines.map((line) => splitDelimitedLine(line, delimiter!));
+    return lines.map((line) => splitDelimitedLine(line, delimiter!, nullLabel));
 }
 
 /**
@@ -1997,10 +2012,10 @@ export function parsePasteMatrix(
  * external data whose values merely coincide with column names is kept.
  */
 export function stripHeaderRow(
-    matrix: string[][],
+    matrix: PastedCell[][],
     columnNames: string[],
     anchorCol: number,
-): string[][] {
+): PastedCell[][] {
     if (matrix.length < 2) return matrix;
     const first = matrix[0];
     if (first.length > 0 && first.every((cell, i) => columnNames[anchorCol + i] === cell)) {
@@ -2017,7 +2032,7 @@ export function stripHeaderRow(
  * anchor cell when no range is selected) and clipped at the grid's edges.
  */
 export function computePasteTargets(
-    matrix: string[][],
+    matrix: PastedCell[][],
     anchor: {rowIndex: number; colIndex: number},
     totalRows: number,
     totalCols: number,
