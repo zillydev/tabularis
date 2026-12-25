@@ -512,7 +512,7 @@ mod reader {
     #[test]
     fn keeps_trigger_and_routine_bodies_together() {
         let trigger = "CREATE TRIGGER log AFTER UPDATE ON t BEGIN\n  UPDATE t SET a = CASE WHEN 1 THEN 2 END;\n  DELETE FROM u;\nEND";
-        let procedure = "CREATE DEFINER=`a`@`b` PROCEDURE p() BEGIN IF 1 THEN BEGIN SELECT 1; END; END IF; SELECT 2; END";
+        let procedure = "CREATE DEFINER=`a`@`b` PROCEDURE p() BEGIN IF 1 THEN inner_one: BEGIN SELECT 1; END inner_one; BEGIN END; END IF; SELECT 2; END";
         let sql = format!("{trigger};\n{procedure};\nSELECT 3;\n");
         assert_eq!(
             statements(&sql, &mysql()),

@@ -686,6 +686,69 @@ async fn imports_a_gzip_compressed_script_while_decompressing_it() {
 }
 
 #[tokio::test]
+async fn a_restored_backup_holds_every_value_trigger_and_view() {
+    let _registry_guard = crate::drivers::registry::REGISTRY_TEST_LOCK.lock().await;
+    crate::drivers::registry::register_driver(crate::drivers::sqlite::SqliteDriver::new()).await;
+    let directory = tempfile::tempdir().unwrap();
+    let runtime = test_runtime(directory.path());
+    let params = sqlite_params(directory.path());
+    let pool = get_sqlite_pool(&params).await.unwrap();
+    sqlx::raw_sql(
+        "CREATE TABLE posts (id INTEGER PRIMARY KEY, body, twice AS (id * 2)); \
+         INSERT INTO posts VALUES \
+         (1, zeroblob(30000) || X'00FF'), (2, CAST(X'00FF' AS BLOB)), (3, 9007199254740993), \
+         (4, 'a;' || char(10, 10) || '-- not a comment' || char(10) || 'b;' || char(10)), \
+         (5, NULL), (6, 0.1), (7, 'BLOB:2:text/plain:aGk='), \
+         (8, zeroblob(600000)), (9, zeroblob(600000)); \
+         CREATE TABLE log (id INTEGER); \
+         CREATE TRIGGER logged AFTER INSERT ON \"posts\" WHEN new.\"id\" > 0 BEGIN \
+         INSERT INTO log VALUES (new.id); DELETE FROM log WHERE id < 0; END; \
+         CREATE VIEW bodies AS SELECT body FROM posts;",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let state = "SELECT (SELECT group_concat(typeof(body) || hex(body)) FROM posts) \
+         || (SELECT COUNT(*) FROM log) || (SELECT group_concat(sql) FROM \
+         (SELECT sql FROM sqlite_master ORDER BY name))";
+    let before: String = sqlx::query_scalar(state).fetch_one(&pool).await.unwrap();
+    let path = directory.path().join("backup.sql");
+    let options = serde_json::from_value(json!({"structure": true, "data": true})).unwrap();
+
+    write_dump(
+        &runtime, None, "test", &path, &params, "sqlite", None, &options,
+    )
+    .await
+    .unwrap();
+    // Large rows do not share a statement, which a server could refuse.
+    let inserts = fs::read_to_string(&path)
+        .unwrap()
+        .matches("INSERT INTO \"posts\"")
+        .count();
+    assert_eq!(inserts, 3);
+    sqlx::raw_sql("DELETE FROM posts; DROP TRIGGER logged; DROP VIEW bodies;")
+        .execute(&pool)
+        .await
+        .unwrap();
+    execute_import(
+        &runtime,
+        None,
+        &path,
+        "backup.sql",
+        "test",
+        &params,
+        "sqlite",
+        None,
+        false,
+    )
+    .await
+    .unwrap();
+
+    let after: String = sqlx::query_scalar(state).fetch_one(&pool).await.unwrap();
+    assert_eq!(after, before);
+}
+
+#[tokio::test]
 async fn a_dropped_table_in_a_script_leaves_the_rows_that_refer_to_it() {
     let _registry_guard = crate::drivers::registry::REGISTRY_TEST_LOCK.lock().await;
     crate::drivers::registry::register_driver(crate::drivers::sqlite::SqliteDriver::new()).await;

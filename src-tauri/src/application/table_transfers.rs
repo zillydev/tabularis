@@ -759,13 +759,7 @@ async fn write_table_export(
                 None => progress_runtime.events.emit("export_progress", payload),
             };
         });
-        let mut writer = RowWriter {
-            out: &mut body,
-            dialect: &dialect,
-            table,
-            batch: Vec::new(),
-            columns: Vec::new(),
-        };
+        let mut writer = RowWriter::new(&mut body, &dialect, table);
         if builtin {
             stream_sql_rows(
                 &drv,
@@ -775,10 +769,7 @@ async fn write_table_export(
                 table,
                 schema,
                 |names, cells| {
-                    if writer.columns.is_empty() {
-                        writer.columns = names.to_vec();
-                    }
-                    writer.push(render_row(cells, &reads, &dialect))?;
+                    writer.push_named(names, render_row(cells, &reads, &dialect))?;
                     progress.tick();
                     Ok(())
                 },
@@ -898,17 +889,46 @@ async fn table_structure(
     Ok((structure, StructureSource::Generated))
 }
 
+/// Ends an `INSERT` early, so blobs do not make it larger than a server takes
+/// (MySQL's `max_allowed_packet` can be 4 MB).
+const INSERT_BATCH_BYTES: usize = 1024 * 1024;
+
 /// Batches rendered rows into `INSERT` statements of [`INSERT_BATCH_ROWS`].
-struct RowWriter<'a, W: Write> {
+pub(super) struct RowWriter<'a, W: Write> {
     out: &'a mut W,
     dialect: &'a DumpDialect,
     table: &'a str,
     columns: Vec<String>,
     batch: Vec<Vec<String>>,
+    batch_bytes: usize,
 }
 
-impl<W: Write> RowWriter<'_, W> {
+impl<'a, W: Write> RowWriter<'a, W> {
+    pub(super) fn new(out: &'a mut W, dialect: &'a DumpDialect, table: &'a str) -> Self {
+        Self {
+            out,
+            dialect,
+            table,
+            columns: Vec::new(),
+            batch: Vec::new(),
+            batch_bytes: 0,
+        }
+    }
+
+    /// Adds a row of a result with these column names.
+    pub(super) fn push_named(&mut self, names: &[String], row: Vec<String>) -> Result<(), String> {
+        if self.columns.is_empty() {
+            self.columns = names.to_vec();
+        }
+        self.push(row)
+    }
+
     fn push(&mut self, row: Vec<String>) -> Result<(), String> {
+        let bytes: usize = row.iter().map(String::len).sum();
+        if self.batch_bytes + bytes > INSERT_BATCH_BYTES {
+            self.flush()?;
+        }
+        self.batch_bytes += bytes;
         self.batch.push(row);
         if self.batch.len() >= INSERT_BATCH_ROWS {
             self.flush()?;
@@ -916,12 +936,13 @@ impl<W: Write> RowWriter<'_, W> {
         Ok(())
     }
 
-    fn flush(&mut self) -> Result<(), String> {
+    pub(super) fn flush(&mut self) -> Result<(), String> {
         if self.batch.is_empty() {
             return Ok(());
         }
         let statement = render_insert(self.dialect, self.table, &self.columns, &self.batch);
         self.batch.clear();
+        self.batch_bytes = 0;
         self.write_statement(&statement)
     }
 

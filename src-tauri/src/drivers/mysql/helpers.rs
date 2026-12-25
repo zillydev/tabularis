@@ -160,7 +160,15 @@ pub(super) fn takes_character_set(data_type: &str) -> bool {
         .map_or(data_type.as_str(), |(_, rest)| rest);
     let is_text = matches!(
         name,
-        "char" | "character" | "varchar" | "tinytext" | "text" | "mediumtext" | "longtext" | "enum" | "set"
+        "char"
+            | "character"
+            | "varchar"
+            | "tinytext"
+            | "text"
+            | "mediumtext"
+            | "longtext"
+            | "enum"
+            | "set"
     );
     is_text
         && ![
@@ -670,6 +678,15 @@ pub(super) fn mysql_on_update(extra: &str) -> Option<String> {
     let idx = extra.to_ascii_lowercase().find(MARKER)?;
     let expr = extra[idx + MARKER.len()..].trim();
     (!expr.is_empty()).then(|| expr.to_string())
+}
+
+/// Whether a column's `EXTRA` says that the server computes its value:
+/// `STORED GENERATED`, or `PERSISTENT` with old MariaDB, but not
+/// `DEFAULT_GENERATED`.
+pub(super) fn mysql_is_generated(extra: &str) -> bool {
+    extra
+        .split_ascii_whitespace()
+        .any(|word| ["GENERATED", "VIRTUAL", "PERSISTENT"].contains(&word))
 }
 
 /// Returns `true` when a MySQL `@@sql_mode` string includes `NO_BACKSLASH_ESCAPES`.

@@ -1,6 +1,7 @@
 use super::connection_files::GeneratedFile;
 use super::file_transfers::{ClaimedUpload, FileTransferStore};
 use super::table_row_transfers;
+use super::table_transfers::{column_reads, export_select, render_row, RowWriter};
 use crate::commands::{register_abort_handle, unregister_abort_handle, AbortHandleMap};
 use crate::drivers::driver_trait::{DatabaseDriver, DatabaseSqlCapabilities};
 use crate::drivers::sql_syntax::SqlSyntax;
@@ -14,7 +15,7 @@ use crate::table_transfer::TableTransferRequest;
 use flate2::read::MultiGzDecoder;
 use futures::TryStreamExt;
 use serde::{Deserialize, Serialize};
-use sqlx::{Connection as _, Row};
+use sqlx::{Connection as _, Executor as _, Row};
 use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, BufWriter, Read, Write};
@@ -694,6 +695,15 @@ async fn write_dump(
     writeln!(writer, "-- Database: {database_label}").map_err(|error| error.to_string())?;
     writeln!(writer, "-- Date: {}\n", chrono::Local::now().to_rfc3339())
         .map_err(|error| error.to_string())?;
+    if driver == "mysql" {
+        // As mysqldump: the rows can hold a key of 0 and zero dates, and a
+        // backslash is an escape in the literals.
+        writeln!(
+            writer,
+            "SET NAMES utf8mb4;\nSET sql_mode = 'NO_AUTO_VALUE_ON_ZERO';\n"
+        )
+        .map_err(|error| error.to_string())?;
+    }
 
     let drv = crate::drivers::registry::get_connection_driver(params).await?;
     // Quoting, schema qualification and literal syntax follow the driver's
@@ -770,6 +780,19 @@ async fn write_dump(
             },
         );
     }
+    if options.structure && drv.manifest().is_builtin {
+        write_triggers_and_views(
+            &mut writer,
+            &drv,
+            params,
+            driver,
+            &dialect,
+            schema,
+            &tables,
+            options.tables.is_none(),
+        )
+        .await?;
+    }
     writer.flush().map_err(|error| error.to_string())?;
     drop(writer);
     fs::rename(&pending, file_path).map_err(|error| error.to_string())?;
@@ -785,20 +808,89 @@ async fn export_table_data(
     table: &str,
     schema: Option<&str>,
 ) -> Result<(), String> {
-    let query = format!("SELECT * FROM {}", dialect.table_ref(schema, table));
     if !drv.manifest().is_builtin {
+        let query = format!("SELECT * FROM {}", dialect.table_ref(schema, table));
         return export_plugin_table_data(writer, drv, params, dialect, table, schema, &query).await;
     }
-    let mut batch = Vec::new();
-    stream_sql_rows(drv, params, driver, &query, table, schema, |_, cells| {
-        let values = cells
-            .into_iter()
-            .map(|cell| cell.render(dialect))
-            .collect::<Vec<_>>();
-        write_insert_batch(writer, dialect, schema, table, &mut batch, values)
-    })
+    let columns = drv.get_columns(params, table, schema).await?;
+    let reads = column_reads(driver, &columns);
+    let query = export_select(dialect, schema, table, &columns, &reads);
+    let mut rows = RowWriter::new(writer, dialect, table);
+    stream_sql_rows(
+        drv,
+        params,
+        driver,
+        &query,
+        table,
+        schema,
+        |names, cells| rows.push_named(names, render_row(cells, &reads, dialect)),
+    )
     .await?;
-    flush_insert_batch(writer, dialect, schema, table, &mut batch)
+    rows.flush()
+}
+
+/// Writes the triggers of the dumped tables, which go with a table when an
+/// import drops it, and the views of a whole SQLite database. They come after
+/// the rows, so no trigger runs for a row that is restored.
+async fn write_triggers_and_views(
+    writer: &mut BufWriter<File>,
+    drv: &Arc<dyn DatabaseDriver>,
+    params: &ConnectionParams,
+    driver: &str,
+    dialect: &DumpDialect,
+    schema: Option<&str>,
+    tables: &[String],
+    whole_database: bool,
+) -> Result<(), String> {
+    let mut owners: HashSet<String> = tables.iter().map(|name| name.to_lowercase()).collect();
+    // The end of a statement gets its own line: the text can end with a comment.
+    let mut write = |text: &str| writeln!(writer, "{text}").map_err(|error| error.to_string());
+    if whole_database && driver == "sqlite" {
+        for view in drv.get_views(params, schema).await? {
+            let name = dialect.table_ref(schema, &view.name);
+            let definition = drv.get_view_definition(params, &view.name, schema).await?;
+            write(&format!("DROP VIEW IF EXISTS {name};\n{definition}\n;"))?;
+            owners.insert(view.name.to_lowercase());
+        }
+    }
+    if driver == "mysql" {
+        // In the order they run in, each with the mode it was written for.
+        let sql = "SELECT trigger_name, event_object_table, sql_mode \
+             FROM information_schema.triggers WHERE trigger_schema = DATABASE() \
+             ORDER BY event_object_table, event_manipulation, action_timing, action_order";
+        let triggers = drv.execute_query(params, sql, None, 1, schema).await?;
+        for row in triggers.rows {
+            let [Some(name), Some(table), Some(mode)] =
+                [0, 1, 2].map(|at| row.get(at).and_then(|value| value.as_str()))
+            else {
+                return Err("Could not read the triggers of the database".into());
+            };
+            if owners.contains(&table.to_lowercase()) {
+                // MySQL 8 refuses this mode of older servers.
+                let modes: Vec<&str> = mode
+                    .split(',')
+                    .filter(|mode| *mode != "NO_AUTO_CREATE_USER")
+                    .collect();
+                let mode = dialect.escape_string(&modes.join(","));
+                let definition = drv
+                    .get_trigger_definition(params, name, table, schema)
+                    .await?;
+                write(&format!(
+                    "SET sql_mode = {mode};\nDELIMITER ;;\n{definition}\n;;\nDELIMITER ;"
+                ))?;
+            }
+        }
+        return Ok(());
+    }
+    for trigger in drv.get_triggers(params, schema).await? {
+        if owners.contains(&trigger.table_name.to_lowercase()) {
+            let definition = drv
+                .get_trigger_definition(params, &trigger.name, &trigger.table_name, schema)
+                .await?;
+            write(&format!("{definition}\n;"))?;
+        }
+    }
+    Ok(())
 }
 
 async fn export_plugin_table_data(
@@ -1195,8 +1287,9 @@ async fn execute_import(
             }
             let mut executed = 0;
             while let Some(statement) = stream.next_statement()? {
-                sqlx::query(&statement)
-                    .execute(&mut *tx)
+                // MySQL prepares no CREATE TRIGGER.
+                (&mut *tx)
+                    .execute(sqlx::raw_sql(&statement))
                     .await
                     .map_err(|error| {
                         format!(

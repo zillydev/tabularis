@@ -16,7 +16,9 @@ use std::future::Future;
 use std::net::IpAddr;
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
-use tabularis_lib::application::database_transfers::{import_database, ImportSource};
+use tabularis_lib::application::database_transfers::{
+    dump_database, import_database, DumpDestination, ImportSource,
+};
 use tabularis_lib::clipboard_import::import_with_runtime;
 use tabularis_lib::drivers::driver_trait::DatabaseDriver;
 use tabularis_lib::drivers::mysql;
@@ -354,6 +356,84 @@ async fn a_replaced_table_is_never_missing() {
         let tables =
             "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE()";
         assert_eq!(committed(&params, tables).await, 3);
+        let params = ConnectionParams {
+            connection_id: Some("mysql".to_string()),
+            ..params
+        };
+        close_pool(&params).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable MySQL/MariaDB server"]
+async fn a_restored_backup_holds_every_value_and_trigger() {
+    let schema = "CREATE TABLE posts (id INT PRIMARY KEY, body LONGBLOB, note TEXT, \
+         price DECIMAL(30,10), at DATETIME(6), flags BIT(9), \
+         twice INT AS (id * 2) VIRTUAL); \
+         INSERT INTO posts (id, body, note, price, at, flags) VALUES \
+         (1, CONCAT(REPEAT('x', 30000), X'00FF'), 'a;\\n\\n-- no comment\\n#b;\\n\\\\n\\'', \
+         12345678901234567890.0123456789, '2024-01-02 03:04:05.678901', b'101'), \
+         (2, 'plain', NULL, NULL, NULL, NULL); \
+         CREATE TABLE log (n INT AUTO_INCREMENT PRIMARY KEY, id INT); \
+         CREATE TRIGGER logged AFTER INSERT ON posts FOR EACH ROW \
+         BEGIN IF NEW.id > 0 THEN INSERT INTO log (id) VALUES (NEW.id); END IF; DO 1; END; \
+         CREATE TRIGGER a_later_one AFTER INSERT ON posts FOR EACH ROW \
+         IF NEW.id > 0 THEN INSERT INTO log (id) VALUES (-1); END IF; \
+         SET sql_mode = 'NO_AUTO_VALUE_ON_ZERO'; \
+         CREATE TABLE zeros (id INT AUTO_INCREMENT PRIMARY KEY, at DATETIME); \
+         INSERT INTO zeros VALUES (0, '0000-00-00 00:00:00'), (1, NULL)";
+    with_database(schema, |params| async move {
+        let (runtime, dir) = saved_connection(&params).await;
+        let file = dir.path().join("backup.sql");
+        let state = "SELECT CONCAT_WS('|', id, SHA2(body, 256), HEX(note), price, at, flags + 0) \
+             FROM posts ORDER BY id";
+        let before = rows(&params, state).await;
+        let modes = "SELECT trigger_name, sql_mode FROM information_schema.triggers \
+             WHERE trigger_schema = DATABASE() ORDER BY trigger_name";
+        let modes_before = rows(&params, modes).await;
+        assert_eq!(modes_before.len(), 2);
+        let application = ApplicationState::default();
+        dump_database(
+            &runtime,
+            &application.dump_cancellation,
+            None,
+            "mysql".to_string(),
+            DumpDestination::ServerPath(file.clone()),
+            serde_json::from_value(json!({"structure": true, "data": true})).unwrap(),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        mysql::execute_query(&params, "DELETE FROM posts", None, 1, None)
+            .await
+            .unwrap();
+        import_database(
+            &runtime,
+            &application.dump_cancellation,
+            None,
+            "mysql".to_string(),
+            ImportSource::ServerPath(file),
+            None,
+            None,
+            false,
+        )
+        .await
+        .unwrap();
+        assert_eq!(rows(&params, state).await, before);
+        let logged = "SELECT COUNT(*) FROM log";
+        assert_eq!(committed(&params, logged).await, 0);
+        mysql::execute_query(&params, "INSERT INTO posts (id) VALUES (3)", None, 1, None)
+            .await
+            .unwrap();
+        assert_eq!(
+            rows(&params, "SELECT id FROM log ORDER BY n").await,
+            [[3], [-1]]
+        );
+        let zeros = "SELECT COUNT(*) FROM zeros WHERE id = 0 AND CAST(at AS CHAR) LIKE '0000%'";
+        assert_eq!(committed(&params, zeros).await, 1);
+        assert_eq!(rows(&params, modes).await, modes_before);
         let params = ConnectionParams {
             connection_id: Some("mysql".to_string()),
             ..params
