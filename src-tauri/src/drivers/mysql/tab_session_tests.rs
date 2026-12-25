@@ -27,17 +27,3 @@ fn a_connection_goes_back_to_the_pool_with_the_autocommit_it_came_with() {
     assert_eq!(restore_autocommit(true, true), None);
     assert_eq!(restore_autocommit(false, false), None);
 }
-
-#[tokio::test]
-async fn dropping_the_caller_requests_a_stop() {
-    let (running, receiver) = tokio::sync::watch::channel(());
-    let mut stop = Stop(receiver);
-    assert!(!stop.requested());
-
-    drop(running);
-
-    assert!(stop.requested());
-    tokio::time::timeout(std::time::Duration::from_secs(1), stop.wait())
-        .await
-        .expect("waiting ends once the caller is gone");
-}

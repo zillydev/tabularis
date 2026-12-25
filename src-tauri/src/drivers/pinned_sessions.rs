@@ -16,7 +16,53 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::sync::{Arc, Once, OnceLock};
 use std::time::{Duration, Instant};
-use tokio::sync::{Mutex, OwnedMutexGuard};
+use tokio::sync::{mpsc, watch, Mutex, OwnedMutexGuard};
+
+use crate::drivers::driver_trait::BatchProgressFn;
+use crate::models::BatchStatementResult;
+
+/// Tells a batch task that its caller was dropped: the user pressed Stop.
+pub struct Stop(watch::Receiver<()>);
+
+impl Stop {
+    pub fn requested(&self) -> bool {
+        self.0.has_changed().is_err()
+    }
+
+    /// Resolves once Stop is requested. Nothing is ever sent: the channel
+    /// only closes.
+    pub async fn wait(&mut self) {
+        while self.0.changed().await.is_ok() {}
+    }
+}
+
+/// Run a tab's batch in a task of its own and collect its results. Stop drops
+/// this future, and the task then stops the running statement and settles the
+/// connection itself. `run` returns whether the tab is still inside a
+/// transaction.
+pub async fn run_batch_task<F>(
+    run: impl FnOnce(mpsc::UnboundedSender<BatchStatementResult>, Stop) -> F,
+    on_progress: Option<&BatchProgressFn>,
+) -> Result<(Vec<BatchStatementResult>, bool), String>
+where
+    F: Future<Output = Result<bool, String>> + Send + 'static,
+{
+    let (sender, mut receiver) = mpsc::unbounded_channel();
+    // Dropped with this future, which is how the task learns of a Stop.
+    let (_running, stop) = watch::channel(());
+    let task = tokio::spawn(run(sender, Stop(stop)));
+    let mut results = Vec::new();
+    while let Some(result) = receiver.recv().await {
+        if let Some(callback) = on_progress {
+            callback(results.len(), &result);
+        }
+        results.push(result);
+    }
+    let in_transaction = task
+        .await
+        .map_err(|error| format!("The session task failed: {error}"))??;
+    Ok((results, in_transaction))
+}
 
 /// A connection a session can keep between runs.
 ///
@@ -104,6 +150,17 @@ impl<C> Slot<C> {
     /// the tab last asked. Asking clears it.
     pub fn take_lost(&mut self) -> Option<String> {
         self.lost.take()
+    }
+
+    /// Refuse the first run after the transaction ended without the tab
+    /// knowing: its statements would commit one by one.
+    pub fn refuse_if_lost(&mut self) -> Result<(), String> {
+        match self.take_lost() {
+            Some(reason) => Err(format!(
+                "{reason} Nothing was run. Run it again to go on without that transaction."
+            )),
+            None => Ok(()),
+        }
     }
 
     fn idle_since(&self, now: Instant) -> Option<Duration> {

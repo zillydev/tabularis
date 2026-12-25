@@ -52,15 +52,20 @@ async fn close_pools() {
     }
 }
 
-/// Ends the transactions MySQL tabs still pin, so none is left to the
-/// server's timeout.
+/// Ends the transactions tabs of the built-in drivers still pin, so none is
+/// left to the server's timeout.
 pub async fn release_pinned_sessions() {
-    let release = crate::drivers::mysql::tab_session::release_all();
+    let release = async {
+        tokio::join!(
+            crate::drivers::mysql::tab_session::release_all(),
+            crate::drivers::sqlite::tab_session::release_all(),
+        )
+    };
     if tokio::time::timeout(std::time::Duration::from_secs(3), release)
         .await
         .is_err()
     {
-        log::warn!("Releasing pinned MySQL sessions timed out on exit");
+        log::warn!("Releasing pinned sessions timed out on exit");
     }
 }
 

@@ -1041,7 +1041,8 @@ mod query_timeout {
             .expect("batch runs");
 
         assert_eq!(results.len(), 5);
-        assert_eq!(results[2].error.as_deref(), Some(STOPPED));
+        let error = results[2].error.as_deref().unwrap();
+        assert!(error.starts_with(STOPPED) && error.contains("rolled back"));
         assert_eq!(results[3].error.as_deref(), Some(NOT_RUN));
         assert_eq!(results[4].error.as_deref(), Some(NOT_RUN));
 

@@ -181,6 +181,20 @@ async fn a_connection_the_server_closed_holds_no_transaction() {
     assert_eq!(DISCARDED.load(Ordering::SeqCst), 1, "it is let go");
 }
 
+#[tokio::test]
+async fn dropping_the_caller_requests_a_stop() {
+    let (running, receiver) = watch::channel(());
+    let mut stop = Stop(receiver);
+    assert!(!stop.requested());
+
+    drop(running);
+
+    assert!(stop.requested());
+    tokio::time::timeout(Duration::from_secs(1), stop.wait())
+        .await
+        .expect("waiting ends once the caller is gone");
+}
+
 #[test]
 fn a_run_on_another_database_than_the_transaction_is_refused() {
     assert!(check_pinned_database(None, "a", "run").is_ok());

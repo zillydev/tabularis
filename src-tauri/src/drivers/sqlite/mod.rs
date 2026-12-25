@@ -1,5 +1,6 @@
 pub mod export;
 pub mod extract;
+pub mod tab_session;
 pub mod types;
 
 mod cancel;
@@ -900,12 +901,9 @@ pub async fn execute_query(
     limit: Option<u32>,
     page: u32,
 ) -> Result<QueryResult, String> {
-    let mut run = acquire_sqlite_run(params).await?;
-    let outcome = run
-        .exec_within_query_timeout(params, query, limit, page)
-        .await?;
-    run.release().await;
-    outcome
+    tab_session::execute_query_in_session(params, query, limit, page, None)
+        .await
+        .map(|(result, _)| result)
 }
 
 /// Runs one statement with `PRAGMA query_only` on, inside a transaction that
@@ -943,7 +941,8 @@ pub async fn execute_read_only_query(
 /// Runs a sequence of statements on a single pooled connection so
 /// `BEGIN`/`COMMIT` and temporary-table visibility survive across
 /// statements. SQLite has no user variables, but transactions and temp
-/// tables still require a stable connection.
+/// tables still require a stable connection. A transaction the batch leaves
+/// open is rolled back.
 ///
 /// The query timeout applies to each statement on its own.
 pub async fn execute_batch(
@@ -953,52 +952,9 @@ pub async fn execute_batch(
     page: u32,
     on_progress: Option<&crate::drivers::driver_trait::BatchProgressFn>,
 ) -> Result<Vec<crate::models::BatchStatementResult>, String> {
-    let mut run = acquire_sqlite_run(params).await?;
-    let mut results = Vec::with_capacity(queries.len());
-    let mut stopped = false;
-    for (idx, q) in queries.iter().enumerate() {
-        let start = std::time::Instant::now();
-        let outcome = run
-            .exec_within_query_timeout(params, q, limit, page)
-            .await?;
-        stopped = matches!(&outcome, Err(e) if cancel::is_stopped(e));
-        let res = crate::models::BatchStatementResult::from_outcome(start, outcome);
-        if let Some(cb) = on_progress {
-            cb(idx, &res);
-        }
-        results.push(res);
-        if stopped {
-            // SQLite rolls back an open transaction when it stops a write, so
-            // running on would continue in autocommit.
-            for idx in idx + 1..queries.len() {
-                let res = crate::models::BatchStatementResult::from_outcome(
-                    std::time::Instant::now(),
-                    Err("Not run: an earlier statement was stopped by the query timeout".into()),
-                );
-                if let Some(cb) = on_progress {
-                    cb(idx, &res);
-                }
-                results.push(res);
-            }
-            break;
-        }
-    }
-    if stopped {
-        // A stopped read can leave the batch's transaction open, and its
-        // COMMIT never ran. Roll it back rather than pool a connection that
-        // holds the write lock; close the connection if that fails.
-        use sqlx::Executor as _;
-        match run.conn().execute(sqlx::raw_sql("ROLLBACK")).await {
-            Ok(_) => {}
-            Err(e) if e.to_string().contains("no transaction is active") => {}
-            Err(e) => {
-                log::warn!("SQLite: rolling back after a stopped batch failed: {e}");
-                return Ok(results);
-            }
-        }
-    }
-    run.release().await;
-    Ok(results)
+    tab_session::execute_batch_in_session(params, queries, limit, page, None, on_progress)
+        .await
+        .map(|(results, _)| results)
 }
 
 /// Runs `queries` in one transaction on one connection. At the first failure
@@ -1785,6 +1741,48 @@ impl DatabaseDriver for SqliteDriver {
         on_progress: Option<&crate::drivers::driver_trait::TransactionalProgressFn>,
     ) -> Result<crate::models::TransactionalBatchResult, String> {
         execute_transactional_batch(params, queries, cancel, on_progress).await
+    }
+
+    async fn execute_query_in_session(
+        &self,
+        params: &crate::models::ConnectionParams,
+        query: &str,
+        limit: Option<u32>,
+        page: u32,
+        _schema: Option<&str>,
+        session: Option<crate::drivers::driver_trait::QuerySession<'_>>,
+    ) -> Result<(crate::models::QueryResult, bool), String> {
+        tab_session::execute_query_in_session(params, query, limit, page, session).await
+    }
+
+    async fn execute_batch_in_session(
+        &self,
+        params: &crate::models::ConnectionParams,
+        queries: &[String],
+        limit: Option<u32>,
+        page: u32,
+        _schema: Option<&str>,
+        session: Option<crate::drivers::driver_trait::QuerySession<'_>>,
+        on_progress: Option<&crate::drivers::driver_trait::BatchProgressFn>,
+    ) -> Result<(Vec<crate::models::BatchStatementResult>, bool), String> {
+        tab_session::execute_batch_in_session(params, queries, limit, page, session, on_progress)
+            .await
+    }
+
+    async fn release_session(&self, session_id: &str) {
+        tab_session::release(session_id).await;
+    }
+
+    async fn commit_session(&self, session_id: &str) -> Result<(), String> {
+        tab_session::commit(session_id).await
+    }
+
+    async fn rollback_session(&self, session_id: &str) -> Result<(), String> {
+        tab_session::rollback(session_id).await
+    }
+
+    async fn session_in_transaction(&self, session_id: &str) -> Option<bool> {
+        Some(tab_session::in_transaction(session_id).await)
     }
 
     async fn explain_query(

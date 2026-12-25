@@ -16,12 +16,14 @@
 use std::time::{Duration, Instant};
 
 use sqlx::Executor as _;
-use tokio::sync::{mpsc, watch, OwnedMutexGuard};
+use tokio::sync::{mpsc, OwnedMutexGuard};
 
 use super::cancel::{InFlight, CANCEL_GRACE};
 use super::{acquire_mysql_conn, force_text_protocol, TextProto};
 use crate::drivers::driver_trait::{BatchProgressFn, QuerySession};
-use crate::drivers::pinned_sessions::{check_pinned_database, PinnedConnection, PinnedSessions};
+use crate::drivers::pinned_sessions::{
+    check_pinned_database, run_batch_task, PinnedConnection, PinnedSessions, Stop,
+};
 use crate::models::{BatchStatementResult, ConnectionParams, QueryResult};
 
 static SESSIONS: PinnedSessions<SessionConn> = PinnedSessions::new("MySQL");
@@ -241,21 +243,6 @@ fn run_database<'a>(params: &'a ConnectionParams, schema: Option<&'a str>) -> &'
     schema.unwrap_or_else(|| params.database.primary())
 }
 
-/// Tells a batch task that its caller was dropped: the user pressed Stop.
-struct Stop(watch::Receiver<()>);
-
-impl Stop {
-    fn requested(&self) -> bool {
-        self.0.has_changed().is_err()
-    }
-
-    /// Resolves once Stop is requested. Nothing is ever sent: the channel
-    /// only closes.
-    async fn wait(&mut self) {
-        while self.0.changed().await.is_ok() {}
-    }
-}
-
 /// What every statement of a batch runs with.
 #[derive(Clone, Copy)]
 struct Statement<'a> {
@@ -294,8 +281,7 @@ impl Batch {
         if let Some(slot) = slot.as_mut() {
             // Before taking the connection, so its transaction stays intact.
             check_pinned_database(slot.database(), &database, "run")?;
-            // The run reports the tab's state afresh.
-            slot.take_lost();
+            slot.refuse_if_lost()?;
         }
         let mut conn = match slot.as_mut().and_then(|slot| slot.take()) {
             Some(conn) => conn,
@@ -395,21 +381,7 @@ pub async fn execute_batch_in_session(
         session_id: session.map(|session| session.id.to_owned()),
         manual_commit: session.is_some_and(|session| session.manual_commit),
     };
-    let (sender, mut receiver) = mpsc::unbounded_channel();
-    // Dropped with this future, which is how the task learns of a Stop.
-    let (_running, stop) = watch::channel(());
-    let task = tokio::spawn(batch.run(sender, Stop(stop)));
-    let mut results = Vec::with_capacity(queries.len());
-    while let Some(result) = receiver.recv().await {
-        if let Some(callback) = on_progress {
-            callback(results.len(), &result);
-        }
-        results.push(result);
-    }
-    let in_transaction = task
-        .await
-        .map_err(|error| format!("The MySQL session task failed: {error}"))??;
-    Ok((results, in_transaction))
+    run_batch_task(|results, stop| batch.run(results, stop), on_progress).await
 }
 
 /// `execute_query` with the tab's connection carried across runs, as a

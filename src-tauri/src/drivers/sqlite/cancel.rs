@@ -64,6 +64,12 @@ impl InFlight {
             .expect("connection taken only by release or drop")
     }
 
+    /// Whether the connection is inside a transaction, as SQLite reports it.
+    pub(super) async fn in_transaction(&mut self) -> Result<bool, String> {
+        let mut handle = self.conn().lock_handle().await.map_err(|e| e.to_string())?;
+        Ok(handle.in_transaction())
+    }
+
     pub(super) fn stop_flag(&self) -> Arc<AtomicBool> {
         Arc::clone(&self.stop)
     }

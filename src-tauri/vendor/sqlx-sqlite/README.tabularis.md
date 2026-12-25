@@ -1,11 +1,15 @@
-# SQLx SQLite 0.8.6: newer bundled SQLite
+# SQLx SQLite 0.8.6: local patches
 
 This is the `sqlx-sqlite` 0.8.6 crates.io source, retaining its MIT/Apache-2.0
-licenses. The source under `src/` is unchanged. The application's Cargo patch
-replaces only this crate; the SQLx API and other database drivers remain on 0.8.6.
+licenses. The application's Cargo patch replaces only this crate; the SQLx API
+and other database drivers remain on 0.8.6.
 
-Local change relative to the published crate:
+Local changes relative to the published crate:
 
+- `src/connection/mod.rs`: `LockedSqliteHandle::in_transaction` is public. Editor
+  tabs keep a connection while its transaction is open
+  (`drivers/sqlite/tab_session.rs`), and only SQLite knows: a failed or stopped
+  statement can roll back the whole transaction. Upstream keeps it `pub(crate)`.
 - `Cargo.toml`: the `libsqlite3-sys` requirement is widened from `0.30.1`
   (`^0.30.1`) to `>=0.39.1, <0.40.0`. Features are unchanged, so the `sqlite`
   feature still compiles SQLite into the binary (`libsqlite3-sys/bundled`).
@@ -30,5 +34,5 @@ Regression coverage is in `src/drivers/sqlite/tests.rs`
 (`bundled_sqlite_is_at_least_3_54`, `if_function_accepts_multiple_branches`,
 `date_end_of_modifier`).
 
-Remove this patch when SQLx is upgraded to a release whose `libsqlite3-sys`
+Remove the version patch when SQLx is upgraded to a release whose `libsqlite3-sys`
 range includes 0.39.1 and those tests pass. 0.9.0 does not.

@@ -553,7 +553,8 @@ impl LockedSqliteHandle<'_> {
         self.guard.handle.last_error()
     }
 
-    pub(crate) fn in_transaction(&mut self) -> bool {
+    /// Whether the connection is inside a transaction (`sqlite3_get_autocommit`).
+    pub fn in_transaction(&mut self) -> bool {
         let ret = unsafe { sqlite3_get_autocommit(self.as_raw_handle().as_ptr()) };
         ret == 0
     }

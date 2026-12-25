@@ -812,27 +812,7 @@ async fn a_script_whose_ddl_failed_raises_nothing() {
     assert_eq!(events.schema_changes().len(), after_create);
 }
 
-/// Runs `sql` for tab `tab` and returns once the pool has taken its connection
-/// back.
-///
-/// SQLite pins nothing to a tab: a `BEGIN` or `SAVEPOINT` lives on whichever
-/// pooled connection ran it, and the next statement only lands on the same one
-/// if that connection is idle again. sqlx hands a dropped connection back from
-/// a spawned task, so a statement that follows at once can find the pool empty
-/// and open a second connection that knows nothing of the transaction. That
-/// failed these tests ("no such savepoint") whenever the machine was busy. The
-/// short sleep lets the runtime run that task first.
 async fn run_in_tab(runtime: &RuntimeContext, tab: &str, sql: &str) -> Result<QueryResult, String> {
-    let result = run_in_tab_unsettled(runtime, tab, sql).await;
-    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-    result
-}
-
-async fn run_in_tab_unsettled(
-    runtime: &RuntimeContext,
-    tab: &str,
-    sql: &str,
-) -> Result<QueryResult, String> {
     execute_query(
         runtime,
         &std::sync::Arc::new(crate::runtime::state::ApplicationState::default()),
@@ -854,31 +834,23 @@ async fn run_in_tab_unsettled(
     .await
 }
 
-/// SQLite reports no transaction state, so its DDL is announced as it runs. A
-/// rollback then has to be announced too, or the Explorer keeps the table.
+/// Other connections cannot see the DDL of an open transaction yet.
 #[tokio::test]
-async fn ending_a_transaction_on_a_driver_without_transaction_state_raises_schema_changed() {
+async fn ddl_in_a_tab_s_transaction_raises_schema_changed_when_it_ends() {
     let dir = tempfile::tempdir().unwrap();
     let (runtime, events) = sqlite_runtime(dir.path()).await;
     let tab = "ghost-tab";
 
-    run_in_tab(&runtime, tab, "BEGIN").await.unwrap();
-    run_in_tab(&runtime, tab, "CREATE TABLE ghost (id INTEGER)")
-        .await
-        .unwrap();
-    let after_create = events.schema_changes().len();
-    assert_eq!(after_create, 1, "the DDL itself is announced at once");
+    for (ending, announced) in [("ROLLBACK", 1), ("COMMIT", 2)] {
+        run_in_tab(&runtime, tab, "BEGIN").await.unwrap();
+        run_in_tab(&runtime, tab, "CREATE TABLE ghost (id INTEGER)")
+            .await
+            .unwrap();
+        assert_eq!(events.schema_changes().len(), announced - 1);
 
-    run_in_tab(&runtime, tab, "ROLLBACK").await.unwrap();
-    assert_eq!(
-        events.schema_changes().len(),
-        after_create + 1,
-        "the rollback removed the table, so the Explorer must read the catalogue again"
-    );
-
-    run_in_tab(&runtime, tab, "BEGIN").await.unwrap();
-    run_in_tab(&runtime, tab, "COMMIT").await.unwrap();
-    assert_eq!(events.schema_changes().len(), after_create + 2);
+        run_in_tab(&runtime, tab, ending).await.unwrap();
+        assert_eq!(events.schema_changes().len(), announced, "{ending}");
+    }
 }
 
 #[tokio::test]
@@ -925,8 +897,6 @@ async fn rolling_back_to_a_savepoint_undoes_ddl_and_raises_schema_changed() {
     run_in_tab(&runtime, tab, "CREATE TABLE ghost (id INTEGER)")
         .await
         .unwrap();
-    let after_create = events.schema_changes().len();
-    assert_eq!(after_create, 1, "the DDL itself is announced at once");
 
     run_in_tab(&runtime, tab, "ROLLBACK TO sp").await.unwrap();
 
@@ -941,12 +911,8 @@ async fn rolling_back_to_a_savepoint_undoes_ddl_and_raises_schema_changed() {
         remaining.rows.is_empty(),
         "the savepoint rollback dropped the table"
     );
-    assert_eq!(
-        events.schema_changes().len(),
-        after_create + 1,
-        "so the Explorer must read the catalogue again"
-    );
     run_in_tab(&runtime, tab, "ROLLBACK").await.unwrap();
+    assert_eq!(events.schema_changes().len(), 1);
 }
 
 /// Starts a slow `CREATE TABLE … AS`, cancels it while it runs, and returns

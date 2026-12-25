@@ -1201,12 +1201,25 @@ pub async fn count_query(
         )
         .await?
     } else {
-        match query_session_id.as_deref() {
+        // Held until the count returns, so an idle rollback waits.
+        let _read = match query_session_id.as_deref() {
             Some(tab_id) => {
-                // Held until the count returns, so an idle rollback waits.
-                let _read =
-                    super::query_sessions::hold_for_read(session_id, &connection_id, tab_id)?;
-                let id = super::query_sessions::key(session_id, &connection_id, tab_id);
+                super::query_sessions::hold_for_read(session_id, &connection_id, tab_id)?
+            }
+            None => None,
+        };
+        let mut transaction = query_session_id
+            .as_deref()
+            .map(|tab_id| super::query_sessions::key(session_id, &connection_id, tab_id));
+        if let Some(id) = transaction.as_deref() {
+            // The count must not open a transaction in a tab that has none, nor
+            // use up the notice that the tab's transaction is gone.
+            if driver.session_in_transaction(id).await == Some(false) {
+                transaction = None;
+            }
+        }
+        match transaction {
+            Some(id) => {
                 crate::commands::read_in_open_transaction(
                     driver.as_ref(),
                     &params,
