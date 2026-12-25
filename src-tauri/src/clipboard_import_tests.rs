@@ -790,6 +790,91 @@ mod new_tables {
         assert_eq!(tables(&params).await, ["prices"]);
     }
 
+    async fn skus(params: &ConnectionParams) -> Vec<String> {
+        let sql = "SELECT sku FROM prices ORDER BY sku";
+        let result = crate::drivers::sqlite::execute_query(params, sql, None, 1)
+            .await
+            .unwrap();
+        result
+            .rows
+            .iter()
+            .map(|r| r[0].as_str().unwrap().to_string())
+            .collect()
+    }
+
+    /// `prices` holds one row, which `sales` refers to and a view shows.
+    async fn used_table() -> (ConnectionParams, tempfile::NamedTempFile) {
+        let (params, file) = empty_database();
+        for sql in [
+            "CREATE TABLE prices (sku TEXT PRIMARY KEY, price TEXT NOT NULL)",
+            "INSERT INTO prices VALUES ('old', '1')",
+            "CREATE TABLE sales (sku TEXT REFERENCES prices(sku) ON DELETE CASCADE)",
+            "INSERT INTO sales VALUES ('old')",
+            "CREATE VIEW cheap AS SELECT sku FROM prices",
+        ] {
+            crate::drivers::sqlite::execute_query(&params, sql, None, 1)
+                .await
+                .unwrap();
+        }
+        (params, file)
+    }
+
+    #[tokio::test]
+    async fn replacing_a_table_that_fails_keeps_the_old_one() {
+        let (params, _file) = used_table().await;
+        crate::drivers::sqlite::execute_query(&params, "DROP TABLE sales", None, 1)
+            .await
+            .unwrap();
+        let mut req = prices_import(vec![[Some("new"), Some("2")], [Some("bad"), None]]);
+        req.if_exists = IfExistsStrategy::Replace;
+        let error = import_on_saved_connection(&params, req).await.unwrap_err();
+        assert!(error.contains("NOT NULL"), "{error}");
+        assert_eq!(skus(&params).await, ["old"]);
+        assert_eq!(tables(&params).await, ["prices"]);
+    }
+
+    #[tokio::test]
+    async fn replacing_a_table_others_refer_to_is_refused() {
+        let (params, _file) = used_table().await;
+        let mut req = prices_import(vec![[Some("new"), Some("2")]]);
+        req.if_exists = IfExistsStrategy::Replace;
+        let error = import_on_saved_connection(&params, req).await.unwrap_err();
+        assert!(error.contains("sales"), "{error}");
+        assert_eq!(skus(&params).await, ["old"]);
+        assert_eq!(tables(&params).await, ["prices", "sales"]);
+    }
+
+    #[tokio::test]
+    async fn a_replaced_table_keeps_its_views() {
+        let (params, _file) = used_table().await;
+        let run = |sql| crate::drivers::sqlite::execute_query(&params, sql, None, 1);
+        run("DROP TABLE sales").await.unwrap();
+        let mut req = prices_import(vec![[Some("new"), Some("2")]]);
+        req.if_exists = IfExistsStrategy::Replace;
+        let result = import_on_saved_connection(&params, req).await.unwrap();
+        assert_eq!((result.rows_inserted, result.table_created), (1, true));
+        assert_eq!(skus(&params).await, ["new"]);
+        assert_eq!(tables(&params).await, ["prices"]);
+        let shown = run("SELECT sku FROM cheap").await.unwrap();
+        assert_eq!(shown.rows, [["new"]]);
+    }
+
+    #[tokio::test]
+    async fn a_large_append_that_fails_adds_no_rows() {
+        let (params, _file) = used_table().await;
+        let names: Vec<String> = (0..700).map(|n| format!("n{n}")).collect();
+        let mut rows: Vec<_> = names
+            .iter()
+            .map(|n| [Some(n.as_str()), Some("2")])
+            .collect();
+        rows[650] = [Some("bad"), None];
+        let mut req = prices_import(rows);
+        req.create_table = false;
+        let error = import_on_saved_connection(&params, req).await.unwrap_err();
+        assert!(error.contains("none were added"), "{error}");
+        assert_eq!(skus(&params).await, ["old"]);
+    }
+
     #[tokio::test]
     async fn a_successful_insert_keeps_the_new_table_and_its_rows() {
         let req = prices_import(vec![[Some("KB-101"), Some("89.90")]]);

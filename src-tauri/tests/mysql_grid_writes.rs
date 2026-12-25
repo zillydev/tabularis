@@ -17,6 +17,7 @@ use std::net::IpAddr;
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use tabularis_lib::application::database_transfers::{import_database, ImportSource};
+use tabularis_lib::clipboard_import::import_with_runtime;
 use tabularis_lib::drivers::driver_trait::DatabaseDriver;
 use tabularis_lib::drivers::mysql;
 use tabularis_lib::drivers::registry::register_driver;
@@ -282,6 +283,45 @@ async fn saves_after_a_failed_import_are_committed() {
         };
         save_many(&params).await;
         assert_eq!(committed(&params, "SELECT n FROM users").await, 12);
+        close_pool(&params).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable MySQL/MariaDB server"]
+async fn a_replaced_table_is_never_missing() {
+    let schema = "CREATE TABLE prices (sku INT PRIMARY KEY); INSERT INTO prices VALUES (1); \
+         CREATE TABLE sales (sku INT, FOREIGN KEY (sku) REFERENCES prices (sku))";
+    with_database(schema, |params| async move {
+        let (runtime, _dir) = saved_connection(&params).await;
+        let import = |table: &str, value: &str| {
+            let request = serde_json::from_value(json!({
+                "connection_id": "mysql", "table_name": table, "schema": null,
+                "columns": [{"name": "n", "data_type": "INT", "is_nullable": true,
+                    "is_pk": false, "is_auto_increment": false, "default_value": null}],
+                "rows": [[value]], "create_table": true, "if_exists": "replace"
+            }));
+            import_with_runtime(&runtime, None, request.unwrap())
+        };
+        let error = import("prices", "2").await.unwrap_err();
+        assert!(error.contains("sales"), "{error}");
+        import("sales", "not a number").await.unwrap_err();
+        let columns = "SELECT COUNT(*) FROM information_schema.columns \
+             WHERE table_schema = DATABASE() AND column_name = 'sku'";
+        assert_eq!(committed(&params, columns).await, 2);
+
+        import("sales", "7").await.unwrap();
+        import("fresh", "8").await.unwrap();
+        assert_eq!(committed(&params, "SELECT n FROM sales").await, 7);
+        assert_eq!(committed(&params, "SELECT n FROM fresh").await, 8);
+        let tables =
+            "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE()";
+        assert_eq!(committed(&params, tables).await, 3);
+        let params = ConnectionParams {
+            connection_id: Some("mysql".to_string()),
+            ..params
+        };
         close_pool(&params).await;
     })
     .await;

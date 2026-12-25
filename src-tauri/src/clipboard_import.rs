@@ -1,7 +1,7 @@
 use crate::application::import_row_modes::{self, Batch, RowMode};
+use crate::drivers::driver_trait::{DatabaseDriver, SqlDialect};
 use crate::drivers::sql_syntax::{quote_string_literal, BooleanLiterals, LiteralStyle, SqlSyntax};
-use crate::models::TableColumn;
-use crate::{drivers::driver_trait::DatabaseDriver, models::ColumnDefinition};
+use crate::models::{ColumnDefinition, TableColumn};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
@@ -251,7 +251,7 @@ fn table_ref(table_name: &str, schema: Option<&str>, quote: &str) -> String {
 pub async fn import_with_runtime(
     runtime: &crate::runtime::RuntimeContext,
     session_id: Option<uuid::Uuid>,
-    req: ClipboardImportRequest,
+    mut req: ClipboardImportRequest,
 ) -> Result<ClipboardImportResult, String> {
     crate::application::read_only::ensure_writable(runtime, &req.connection_id)?;
     if req.row_mode != RowMode::Insert
@@ -291,7 +291,34 @@ pub async fn import_with_runtime(
         return Err(crate::application::read_only::WRITE_BLOCKED.into());
     }
     let quote = import_identifier_quote(drv.as_ref());
-    let schema_ref = req.schema.as_deref();
+    let schema = req.schema.clone();
+    let schema_ref = schema.as_deref();
+
+    let swap = transaction_dialect(drv.as_ref())
+        .filter(|_| req.create_table && matches!(req.if_exists, IfExistsStrategy::Replace));
+    if let Some(dialect) = swap {
+        let id = uuid::Uuid::new_v4().as_fields().0;
+        let target = std::mem::replace(&mut req.table_name, format!("tabularis_import_{id:08x}"));
+        let swap = Swap {
+            dialect,
+            quote,
+            schema: schema_ref,
+            staging: req.table_name.clone(),
+            old: format!("tabularis_old_{id:08x}"),
+            target,
+        };
+        swap.check(drv.as_ref(), &params).await?;
+        let staging_ref = table_ref(&req.table_name, schema_ref, quote);
+        if let Err(error) = create_table(drv.as_ref(), &params, &req, schema_ref).await {
+            drop_new_table(drv.as_ref(), &params, schema_ref, &staging_ref).await;
+            return Err(error);
+        }
+        let result =
+            fill_new_table(drv.as_ref(), &params, &req, schema_ref, &staging_ref, quote).await?;
+        swap.run(drv.as_ref(), &params).await?;
+        return Ok(result);
+    }
+
     let tbl_ref = table_ref(&req.table_name, schema_ref, quote);
     let mut table_created = false;
 
@@ -319,16 +346,7 @@ pub async fn import_with_runtime(
             IfExistsStrategy::Fail => {}
         }
 
-        let stmts = drv
-            .get_create_table_sql(&req.table_name, req.columns.clone(), schema_ref)
-            .await
-            .map_err(|e| format!("Failed to generate CREATE TABLE SQL: {e}"))?;
-
-        for stmt in &stmts {
-            drv.execute_query(&params, stmt, None, 1, schema_ref)
-                .await
-                .map_err(|e| format!("Failed to create table: {e}"))?;
-        }
+        create_table(drv.as_ref(), &params, &req, schema_ref).await?;
         table_created = true;
     } else {
         add_new_columns(drv.as_ref(), &params, &req, schema_ref, &tbl_ref, quote).await?;
@@ -347,6 +365,185 @@ pub async fn import_with_runtime(
         table_created,
     )
     .await
+}
+
+async fn create_table(
+    drv: &dyn DatabaseDriver,
+    params: &crate::models::ConnectionParams,
+    req: &ClipboardImportRequest,
+    schema_ref: Option<&str>,
+) -> Result<(), String> {
+    let stmts = drv
+        .get_create_table_sql(&req.table_name, req.columns.clone(), schema_ref)
+        .await
+        .map_err(|e| format!("Failed to generate CREATE TABLE SQL: {e}"))?;
+    for stmt in &stmts {
+        drv.execute_query(params, stmt, None, 1, schema_ref)
+            .await
+            .map_err(|e| format!("Failed to create table: {e}"))?;
+    }
+    Ok(())
+}
+
+/// The dialect, if the host knows that the driver runs several statements in
+/// one transaction. A plugin can declare the MySQL or SQLite dialect only for
+/// its syntax.
+fn transaction_dialect(drv: &dyn DatabaseDriver) -> Option<SqlDialect> {
+    let manifest = drv.manifest();
+    manifest
+        .capabilities
+        .sql_dialect
+        .filter(|dialect| match dialect {
+            SqlDialect::Postgres => true,
+            SqlDialect::Sqlite | SqlDialect::Mysql => manifest.is_builtin,
+            _ => false,
+        })
+}
+
+/// Puts the filled staging table in the place of the one it replaces, which
+/// stays untouched until then.
+struct Swap<'a> {
+    dialect: SqlDialect,
+    quote: &'a str,
+    schema: Option<&'a str>,
+    target: String,
+    staging: String,
+    /// What MySQL calls the replaced table until it is dropped.
+    old: String,
+}
+
+impl Swap<'_> {
+    fn table_ref(&self, name: &str) -> String {
+        table_ref(name, self.schema, self.quote)
+    }
+
+    async fn exists(
+        &self,
+        drv: &dyn DatabaseDriver,
+        params: &crate::models::ConnectionParams,
+        table: &str,
+    ) -> Result<bool, String> {
+        let tables = drv.get_tables(params, self.schema).await?;
+        Ok(tables.iter().any(|t| t.name.eq_ignore_ascii_case(table)))
+    }
+
+    /// Refuses a table that others refer to. PostgreSQL does so itself.
+    async fn check(
+        &self,
+        drv: &dyn DatabaseDriver,
+        params: &crate::models::ConnectionParams,
+    ) -> Result<(), String> {
+        if self.dialect == SqlDialect::Sqlite {
+            drv.get_drop_table_sql(params, &self.target, self.schema)
+                .await?;
+        }
+        if self.dialect != SqlDialect::Mysql {
+            return Ok(());
+        }
+        let literal = |text: &str| quote_string_literal(text, LiteralStyle::Mysql);
+        let database = self.schema.unwrap_or_else(|| params.database.primary());
+        let sql = format!(
+            "SELECT DISTINCT CONCAT(table_schema, '.', table_name) \
+             FROM information_schema.key_column_usage \
+             WHERE referenced_table_schema = {database} AND referenced_table_name = {table} \
+             AND NOT (table_schema = {database} AND table_name = {table})",
+            database = literal(database),
+            table = literal(&self.target),
+        );
+        let result = drv
+            .execute_query(params, &sql, None, 1, self.schema)
+            .await?;
+        let referring: Vec<&str> = result
+            .rows
+            .iter()
+            .filter_map(|row| row.first()?.as_str())
+            .collect();
+        if referring.is_empty() {
+            return Ok(());
+        }
+        Err(format!(
+            "Other tables refer to \"{}\", so it was not replaced: {}. Drop them or their \
+             foreign keys first.",
+            self.target,
+            referring.join(", ")
+        ))
+    }
+
+    async fn run(
+        &self,
+        drv: &dyn DatabaseDriver,
+        params: &crate::models::ConnectionParams,
+    ) -> Result<(), String> {
+        let Err(error) = self.replace(drv, params).await else {
+            return Ok(());
+        };
+        // A lost connection leaves open whether the swap happened.
+        let staging_ref = self.table_ref(&self.staging);
+        let kept = self.exists(drv, params, &self.target).await == Ok(true)
+            && self.exists(drv, params, &self.staging).await == Ok(true);
+        if kept && drop_new_table(drv, params, self.schema, &staging_ref).await {
+            return Err(format!("The existing table was kept: {error}"));
+        }
+        Err(format!(
+            "The table may not have been replaced: {error}. If {staging_ref} exists, it holds \
+             the imported rows; if {} exists, it holds the old ones.",
+            self.table_ref(&self.old)
+        ))
+    }
+
+    async fn replace(
+        &self,
+        drv: &dyn DatabaseDriver,
+        params: &crate::models::ConnectionParams,
+    ) -> Result<(), String> {
+        let target = self.table_ref(&self.target);
+        let staging = self.table_ref(&self.staging);
+        if self.dialect == SqlDialect::Mysql {
+            return self.replace_by_renaming(drv, params).await;
+        }
+        let mut statements = vec![
+            format!("DROP TABLE IF EXISTS {target}"),
+            // PostgreSQL takes the new name without its schema.
+            format!(
+                "ALTER TABLE {staging} RENAME TO {}",
+                quote_identifier(&self.target, self.quote)
+            ),
+        ];
+        if self.dialect == SqlDialect::Sqlite {
+            // Else SQLite refuses the rename while a view names the dropped table.
+            statements.insert(0, "PRAGMA legacy_alter_table = ON".to_string());
+            statements.push("PRAGMA legacy_alter_table = OFF".to_string());
+        }
+        drv.execute_in_transaction(params, &statements, self.schema)
+            .await
+            .map(|_| ())
+    }
+
+    /// MySQL commits at every DROP, so both tables change their names in one
+    /// statement and the old one goes last.
+    async fn replace_by_renaming(
+        &self,
+        drv: &dyn DatabaseDriver,
+        params: &crate::models::ConnectionParams,
+    ) -> Result<(), String> {
+        let target = self.table_ref(&self.target);
+        let staging = self.table_ref(&self.staging);
+        let old = self.table_ref(&self.old);
+        let replaces = self.exists(drv, params, &self.target).await?;
+        let rename = if replaces {
+            format!("RENAME TABLE {target} TO {old}, {staging} TO {target}")
+        } else {
+            format!("RENAME TABLE {staging} TO {target}")
+        };
+        drv.execute_query(params, &rename, None, 1, self.schema)
+            .await?;
+        if replaces && !drop_new_table(drv, params, self.schema, &old).await {
+            return Err(format!(
+                "{target} is replaced, but {old} could not be dropped"
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// Fills the table the import just created, dropping it again if the insert
@@ -370,8 +567,8 @@ async fn fill_new_table(
     Err(error)
 }
 
-/// Drops a table the import created and returns whether that worked.
-/// A failure is only logged: the insert error is the one to show.
+/// Drops a table the import created or replaced and returns whether that
+/// worked. A failure is only logged.
 async fn drop_new_table(
     drv: &dyn DatabaseDriver,
     params: &crate::models::ConnectionParams,
@@ -385,7 +582,7 @@ async fn drop_new_table(
     {
         Ok(_) => true,
         Err(e) => {
-            log::warn!("Clipboard import: could not drop {tbl_ref} after a failed insert: {e}");
+            log::warn!("Clipboard import: could not drop {tbl_ref}: {e}");
             false
         }
     }
@@ -472,20 +669,33 @@ async fn insert_rows(
         )
         .await;
     }
-    let mut rows_inserted = 0;
-
-    for chunk in req.rows.chunks(BATCH_SIZE) {
+    let insert_batch = |chunk: &[Vec<Option<String>>]| {
         let values_clauses: Vec<String> = chunk
             .iter()
             .map(|r| row_to_values_clause(r, &literal_columns, boolean_style, literal_style))
             .collect();
-        let insert_sql = format!(
+        format!(
             "INSERT INTO {} ({}) VALUES {}",
             tbl_ref,
             col_list,
             values_clauses.join(", ")
-        );
+        )
+    };
+    let mut rows_inserted = 0;
 
+    // All or nothing in a table that has rows already: importing again after
+    // a failure would insert the first batches twice.
+    let atomic = !table_created && req.rows.len() > BATCH_SIZE && transaction_dialect(drv).is_some();
+    if atomic {
+        let batches: Vec<String> = req.rows.chunks(BATCH_SIZE).map(insert_batch).collect();
+        drv.execute_in_transaction(params, &batches, schema_ref)
+            .await
+            .map_err(|e| format!("Failed to insert rows, so none were added: {e}"))?;
+        rows_inserted = req.rows.len();
+    }
+
+    for chunk in req.rows[rows_inserted..].chunks(BATCH_SIZE) {
+        let insert_sql = insert_batch(chunk);
         drv.execute_query(params, &insert_sql, None, 1, schema_ref)
             .await
             .map_err(|e| {
