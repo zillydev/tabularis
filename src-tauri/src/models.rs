@@ -840,6 +840,7 @@ pub struct ColumnSource {
 #[derive(Debug, Serialize, Deserialize)]
 pub struct QueryResult {
     pub columns: Vec<String>,
+    #[serde(serialize_with = "crate::drivers::common::serialize_rows")]
     pub rows: Vec<Vec<serde_json::Value>>,
     pub affected_rows: u64,
     #[serde(default)]

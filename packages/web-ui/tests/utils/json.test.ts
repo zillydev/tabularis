@@ -7,6 +7,8 @@ import {
     validateJson,
     parseJsonEditorValue,
     isHstoreColumn,
+    parseJsonForDisplay,
+    reformatJson,
 } from '@/utils/json';
 
 describe('json', () => {
@@ -37,6 +39,35 @@ describe('json', () => {
 
         it('returns false for empty input', () => {
             expect(isJsonColumn('')).toBe(false);
+        });
+    });
+
+    describe('numbers JavaScript would round', () => {
+        const exact =
+            '{"id":1234567890123456789,"n":[-9007199254740993,1.5,1e400],"s":"9007199254740993 \\" 1e999"}';
+
+        it('keep their digits through the editor', () => {
+            const shown = formatJsonForEditor(exact);
+            expect(shown).toContain('"id": 1234567890123456789,');
+            expect(parseJsonEditorValue(shown)).toBe(exact);
+            expect(reformatJson(shown)).toBe(exact);
+        });
+
+        it('are shown as text and marked as not exact', () => {
+            expect(parseJsonForDisplay('{"id":9007199254740993}')).toEqual({
+                value: {id: '9007199254740993'},
+                isExact: false,
+            });
+        });
+
+        it('do not include numbers it reads back the same', () => {
+            const text = '{"a":9007199254740991,"b":0.1,"c":1.10,"d":-0,"e":2e3}';
+            expect(parseJsonEditorValue(text)).toEqual(JSON.parse(text));
+        });
+
+        it('leave text alone that looks like the mark', () => {
+            const text = '{"id":9007199254740993,"s":"#1","t":"##"}';
+            expect(reformatJson(text)).toBe(text);
         });
     });
 

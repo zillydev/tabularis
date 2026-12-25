@@ -2242,3 +2242,17 @@ fn check_explainable_statement_uses_the_driver_capabilities() {
     let unknown = DriverCapabilities::default();
     assert!(check_explainable_statement("SELECT 1; DELETE FROM t", &unknown).is_err());
 }
+
+#[test]
+fn a_document_with_a_number_too_large_for_the_frontend_goes_as_text() {
+    let exact = r#"{"id":1234567890123456789,"x":[-9007199254740993]}"#;
+    let document: serde_json::Value = serde_json::from_str(exact).unwrap();
+    let small = serde_json::json!({"id": 9007199254740991_i64, "x": 1.5});
+    let result = crate::models::QueryResult {
+        rows: vec![vec![document, small.clone(), serde_json::json!(7)]],
+        ..serde_json::from_str(r#"{"columns":[],"rows":[],"affected_rows":0,"pagination":null}"#)
+            .unwrap()
+    };
+    let sent = serde_json::to_value(&result).unwrap();
+    assert_eq!(sent["rows"], serde_json::json!([[exact, small, 7]]));
+}

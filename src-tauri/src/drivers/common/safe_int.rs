@@ -1,4 +1,6 @@
+use serde::{Serialize, Serializer};
 use serde_json::Value as JsonValue;
+use std::borrow::Cow;
 
 /// Largest integer that round-trips exactly through a JavaScript `number`
 /// (IEEE 754 double). Equal to `Number.MAX_SAFE_INTEGER` (`2^53 - 1`).
@@ -32,6 +34,38 @@ pub fn u64_to_json(value: u64) -> JsonValue {
     } else {
         JsonValue::from(value)
     }
+}
+
+fn holds_unsafe_int(value: &JsonValue) -> bool {
+    match value {
+        JsonValue::Number(number) => {
+            number.as_u64().is_some_and(|n| n > JS_MAX_SAFE_UINT)
+                || number.as_i64().is_some_and(|n| n < -JS_MAX_SAFE_INTEGER)
+        }
+        JsonValue::Array(items) => items.iter().any(holds_unsafe_int),
+        JsonValue::Object(entries) => entries.values().any(holds_unsafe_int),
+        _ => false,
+    }
+}
+
+/// Serializes result rows for the frontend. A JSON document that holds an
+/// integer JavaScript would round goes as its text, see [`i64_to_json`].
+pub fn serialize_rows<S: Serializer>(
+    rows: &[Vec<JsonValue>],
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    struct Row<'a>(&'a [JsonValue]);
+    impl Serialize for Row<'_> {
+        fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            serializer.collect_seq(self.0.iter().map(|cell| match cell {
+                JsonValue::Object(_) | JsonValue::Array(_) if holds_unsafe_int(cell) => {
+                    Cow::Owned(JsonValue::String(cell.to_string()))
+                }
+                _ => Cow::Borrowed(cell),
+            }))
+        }
+    }
+    serializer.collect_seq(rows.iter().map(|row| Row(row)))
 }
 
 /// Parse a JSON-string value back into an `i64` *only* when it represents an

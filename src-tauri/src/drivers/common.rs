@@ -34,5 +34,6 @@ pub use routines::{
 };
 pub(crate) use safe_int::float4_to_json_f64;
 pub use safe_int::{
-    i64_to_json, parse_unsafe_bigint_string, u64_to_json, JS_MAX_SAFE_INTEGER, JS_MAX_SAFE_UINT,
+    i64_to_json, parse_unsafe_bigint_string, serialize_rows, u64_to_json, JS_MAX_SAFE_INTEGER,
+    JS_MAX_SAFE_UINT,
 };

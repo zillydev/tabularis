@@ -13,7 +13,12 @@ import {
 } from 'lucide-react';
 import {usePlatformCapabilities} from '@/hooks/usePlatformCapabilities';
 import {getJsonViewerSessionHost} from '@/platform/secondaryWindowSessions';
-import {formatJsonForEditor, parseJsonEditorValue, validateJson} from '@/utils/json';
+import {
+    formatJsonForEditor,
+    parseJsonEditorValue,
+    parseJsonForDisplay,
+    validateJson,
+} from '@/utils/json';
 import {CellCodeEditor} from './CellCodeEditor';
 import {CellDiffEditor} from './CellDiffEditor';
 import {JsonTreeView} from './JsonTreeView';
@@ -102,23 +107,18 @@ export const JsonInput: React.FC<JsonInputProps> = ({
 
     const handleFormat = useCallback(() => {
         if (text.trim() === '') return;
-        try {
-            const parsed = JSON.parse(text);
-            const formatted = JSON.stringify(parsed, null, 2);
-            setText(formatted);
-            setError(null);
-            onChange(parsed);
-        } catch {
-            // already shown via error state
-        }
+        if (validateJson(text)) return;
+        setText(formatJsonForEditor(text));
+        setError(null);
+        onChange(parseJsonEditorValue(text));
     }, [text, onChange]);
 
-    const treeValue = useMemo<unknown>(() => {
-        if (error || text.trim() === '') return null;
+    const tree = useMemo(() => {
+        if (error || text.trim() === '') return {value: null, isExact: true};
         try {
-            return JSON.parse(text);
+            return parseJsonForDisplay(text);
         } catch {
-            return null;
+            return {value: null, isExact: true};
         }
     }, [error, text]);
 
@@ -137,14 +137,8 @@ export const JsonInput: React.FC<JsonInputProps> = ({
     const isTextMode = mode === 'code' || mode === 'raw';
 
     const expandValue = useMemo<unknown>(() => {
-        if (!error && text.trim() !== '') {
-            try {
-                return JSON.parse(text);
-            } catch {
-                return value;
-            }
-        }
-        return value;
+        const isValid = !error && text.trim() !== '' && !validateJson(text);
+        return isValid ? parseJsonEditorValue(text) : value;
     }, [error, text, value]);
 
     const handleExpandToWindow = useCallback(async () => {
@@ -241,9 +235,9 @@ export const JsonInput: React.FC<JsonInputProps> = ({
                         className={fillHeight ? 'flex-1 min-h-0 flex flex-col' : ''}
                     >
                         <JsonTreeView
-                            value={treeValue}
+                            value={tree.value}
                             onChange={handleTreeChange}
-                            readOnly={readOnly}
+                            readOnly={readOnly || !tree.isExact}
                             fillHeight={fillHeight}
                         />
                     </div>

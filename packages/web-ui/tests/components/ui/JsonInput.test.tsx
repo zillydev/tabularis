@@ -219,4 +219,20 @@ describe('JsonInput', () => {
             expect(screen.queryByTitle('jsonInput.format')).not.toBeInTheDocument();
         });
     });
+
+    it('edits a document without rounding its large numbers', () => {
+        const onChange = vi.fn();
+        render(<JsonInput value='{"id":1234567890123456789,"x":1}' onChange={onChange} />);
+        const shown = codeProps.current!.value;
+        fireEvent.change(screen.getByTestId('mock-code-editor'), {
+            target: {value: shown.replace('"x": 1', '"x": 2')},
+        });
+        expect(onChange).toHaveBeenLastCalledWith('{"id":1234567890123456789,"x":2}');
+
+        fireEvent.click(getTab('tree'));
+        expect(treeProps.current).toMatchObject({
+            value: {id: '1234567890123456789', x: 2},
+            readOnly: true,
+        });
+    });
 });

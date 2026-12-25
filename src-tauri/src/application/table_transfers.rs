@@ -226,8 +226,9 @@ pub(crate) fn column_reads(driver: &str, columns: &[TableColumn]) -> Vec<ColumnR
 }
 
 /// MySQL types whose extracted value can lose information, read as their
-/// own text instead: exact numerics (extracted as a double) and dates and
-/// times (`TIME` spans -838:59:59 to 838:59:59).
+/// own text instead: exact numerics (extracted as a double), dates and times
+/// (`TIME` spans -838:59:59 to 838:59:59), and JSON, whose `null` is not the
+/// SQL `NULL`.
 fn is_text_read_type(data_type: &str) -> bool {
     let data_type = data_type.trim().to_ascii_lowercase();
     let base = data_type.split(['(', ' ']).next().unwrap_or_default();
@@ -242,6 +243,7 @@ fn is_text_read_type(data_type: &str) -> bool {
             | "timestamp"
             | "time"
             | "year"
+            | "json"
     )
 }
 

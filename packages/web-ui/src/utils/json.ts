@@ -2,6 +2,8 @@
  * Utility functions for handling JSON data types in MySQL, PostgreSQL, and SQLite.
  */
 
+import {jsonNumberFitsInferredType} from './jsonImportNumbers';
+
 const JSON_TYPES = ['JSON', 'JSONB'];
 
 /**
@@ -21,6 +23,46 @@ export function isHstoreColumn(dataType?: string | null): boolean {
     return dataType?.toLowerCase() === 'hstore';
 }
 
+const STRING_OR_NUMBER = /"(?:[^"\\]|\\.)*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g;
+
+/**
+ * Parses valid JSON with the numbers JavaScript would round as text, in the
+ * form `quoted` gives them.
+ */
+function parseWithExactNumbers(
+    text: string,
+    quoted: (digits: string) => string,
+): {value: unknown; isExact: boolean} {
+    JSON.parse(text);
+    let isExact = true;
+    const marked = text.replace(STRING_OR_NUMBER, (token) => {
+        if (token.startsWith('"') || jsonNumberFitsInferredType(token, 'REAL')) return token;
+        isExact = false;
+        return JSON.stringify(quoted(token));
+    });
+    return {value: JSON.parse(marked), isExact};
+}
+
+/** Re-indents valid JSON and keeps the digits of every number. */
+export function reformatJson(text: string, indent = 0): string {
+    // Marks the numbers with something no string in the document holds.
+    const plain = JSON.stringify(JSON.parse(text));
+    let mark = '#';
+    while (plain.includes(mark)) mark += '#';
+    const {value} = parseWithExactNumbers(text, (digits) => mark + digits);
+    const marked = new RegExp(`"${mark}([^"]*)"`, 'g');
+    return JSON.stringify(value, null, indent).replace(marked, '$1');
+}
+
+/**
+ * Parses JSON for a view that shows it. When a number does not fit into a
+ * JavaScript number, `isExact` is false and it is shown as text, so the value
+ * must not be written back.
+ */
+export function parseJsonForDisplay(text: string): {value: unknown; isExact: boolean} {
+    return parseWithExactNumbers(text, (digits) => digits);
+}
+
 /**
  * Serializes a value for display in a JSON editor.
  * Objects/arrays are pretty-printed; primitives and strings are returned as-is.
@@ -36,8 +78,7 @@ export function formatJsonForEditor(value: unknown): string {
     }
     if (typeof value === 'string') {
         try {
-            const parsed = JSON.parse(value);
-            return JSON.stringify(parsed, null, 2);
+            return reformatJson(value, 2);
         } catch {
             return value;
         }
@@ -61,11 +102,13 @@ export function validateJson(text: string): string | null {
 /**
  * Parses a JSON editor value back to a structured value for submission.
  * Returns the parsed object/array/primitive, or the raw string if parsing fails.
+ * JSON with a number JavaScript would round stays text, which databases read.
  */
 export function parseJsonEditorValue(text: string): unknown {
     if (text.trim() === '') return null;
     try {
-        return JSON.parse(text);
+        const {value, isExact} = parseJsonForDisplay(text);
+        return isExact ? value : reformatJson(text);
     } catch {
         return text;
     }

@@ -443,6 +443,31 @@ async fn a_restored_backup_holds_every_value_and_trigger() {
     .await;
 }
 
+#[tokio::test]
+#[ignore = "requires a disposable MySQL/MariaDB server"]
+async fn a_json_document_keeps_its_large_numbers() {
+    let schema = "CREATE TABLE docs (id INT PRIMARY KEY, doc JSON); \
+         INSERT INTO docs VALUES (1, '{\"id\": 1234567890123456789, \"x\": 1}')";
+    with_database(schema, |params| async move {
+        let result = mysql::execute_query(&params, "SELECT doc FROM docs", None, 1, None)
+            .await
+            .unwrap();
+        let sent = serde_json::to_value(&result).unwrap()["rows"][0][0].clone();
+        assert_eq!(sent, json!(r#"{"x":1,"id":1234567890123456789}"#));
+        let edited = sent.as_str().unwrap().replace("\"x\":1", "\"x\":2");
+        let key = row(&[("id", json!(1))]);
+        mysql::update_record(&params, "docs", &key, "doc", json!(edited), 1024)
+            .await
+            .unwrap();
+        let stored = "SELECT CONCAT(JSON_TYPE(doc), doc->'$.id', '/', doc->'$.x') FROM docs";
+        assert_eq!(
+            rows(&params, stored).await,
+            [["OBJECT1234567890123456789/2"]]
+        );
+    })
+    .await;
+}
+
 /// MySQL compares text with a number as doubles, which hold 53 bits.
 #[tokio::test]
 #[ignore = "requires a disposable MySQL/MariaDB server"]
