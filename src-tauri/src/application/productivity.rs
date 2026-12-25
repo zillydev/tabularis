@@ -741,6 +741,7 @@ fn add_query_history_entry(
     error: Option<String>,
     database: Option<String>,
 ) -> Result<QueryHistoryEntry, String> {
+    let (sql, error) = crate::sql_secrets::without_passwords(&sql, error.as_deref());
     let mut entries = read_query_history(config_dir, connection_id)?;
     let max_entries = load_history_limit(config_dir);
     let max_executions = max_entries.min(MAX_INSIGHTS_EXECUTIONS);

@@ -116,7 +116,13 @@ fn ensure_dir(dir: &Path) -> Result<(), String> {
 pub fn append_event_in(dir: &Path, event: &AiActivityEvent) -> Result<(), String> {
     ensure_dir(dir)?;
     let path = activity_path_in(dir);
-    let line = serde_json::to_string(event).map_err(|e| e.to_string())?;
+    let mut event = event.clone();
+    if let Some(query) = &event.query {
+        let (query, error) = crate::sql_secrets::without_passwords(query, event.error.as_deref());
+        event.query = Some(query);
+        event.error = error;
+    }
+    let line = serde_json::to_string(&event).map_err(|e| e.to_string())?;
     let mut file = OpenOptions::new()
         .create(true)
         .append(true)

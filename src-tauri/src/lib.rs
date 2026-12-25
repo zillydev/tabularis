@@ -135,6 +135,7 @@ pub mod storage_location;
 pub mod storage_location_tests;
 pub mod table_transfer;
 
+pub mod sql_secrets;
 pub mod table_sql;
 pub mod team_share;
 
