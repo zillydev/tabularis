@@ -510,6 +510,74 @@ mod reader {
     }
 
     #[test]
+    fn keeps_trigger_and_routine_bodies_together() {
+        let trigger = "CREATE TRIGGER log AFTER UPDATE ON t BEGIN\n  UPDATE t SET a = CASE WHEN 1 THEN 2 END;\n  DELETE FROM u;\nEND";
+        let procedure = "CREATE DEFINER=`a`@`b` PROCEDURE p() BEGIN IF 1 THEN BEGIN SELECT 1; END; END IF; SELECT 2; END";
+        let sql = format!("{trigger};\n{procedure};\nSELECT 3;\n");
+        assert_eq!(
+            statements(&sql, &mysql()),
+            vec![
+                trigger.to_string(),
+                procedure.to_string(),
+                "SELECT 3".to_string()
+            ]
+        );
+        for plain in [
+            "CREATE TABLE event (begin int, trigger_at int)",
+            "CREATE TRIGGER t AFTER INSERT ON a FOR EACH ROW EXECUTE FUNCTION f()",
+            "CREATE TRIGGER t BEFORE INSERT ON a FOR EACH ROW SET NEW.begin = NOW()",
+            "CREATE TRIGGER t AFTER INSERT ON a BEGIN UPDATE b SET begin = 1, end = 2; END",
+            "CREATE FUNCTION g(begin date, x int) RETURNS int RETURN 1",
+            "BEGIN",
+        ] {
+            assert_eq!(
+                statements(&format!("{plain};\nSELECT 1;\n"), &postgres()),
+                vec![plain.to_string(), "SELECT 1".to_string()]
+            );
+        }
+    }
+
+    #[test]
+    fn a_sqlite_trigger_ends_at_its_end() {
+        for trigger in [
+            "CREATE TRIGGER t AFTER UPDATE ON a WHEN OLD.\"n\" <> NEW.\"n\" BEGIN DELETE FROM b; DELETE FROM c; END",
+            "CREATE TEMP TRIGGER t AFTER INSERT ON \"main\".\"a\" BEGIN SELECT begin FROM b; UPDATE b SET begin=1; END",
+        ] {
+            assert_eq!(
+                statements(&format!("{trigger};\nSELECT 1;\n"), &sqlite()),
+                vec![trigger.to_string(), "SELECT 1".to_string()]
+            );
+        }
+    }
+
+    #[test]
+    fn follows_the_delimiter_lines_of_the_mysql_client() {
+        let trigger = "CREATE TRIGGER t BEFORE INSERT ON a FOR EACH ROW\nIF NEW.n IS NULL THEN SET NEW.n = ';;'; END IF";
+        let sql =
+            format!("delimiter ;;\n{trigger};;\nSELECT 1\n;;\nDELIMITER ;\nSELECT 2; SELECT 3;\n");
+        assert_eq!(
+            statements(&sql, &mysql()),
+            vec![
+                trigger.to_string(),
+                "SELECT 1".to_string(),
+                "SELECT 2".to_string(),
+                "SELECT 3".to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn a_script_has_no_markers() {
+        let sql = "SELECT 1;\n-- @end\n-- @section data\nSELECT 2;\n";
+        let mut reader = TableSqlReader::script(Cursor::new(sql), rules(&sqlite()), 100);
+        let mut read = Vec::new();
+        while let Some(TableSqlItem::Statement { sql, .. }) = reader.next_item().unwrap() {
+            read.push(sql);
+        }
+        assert_eq!(read, ["SELECT 1", "SELECT 2"]);
+    }
+
+    #[test]
     fn returns_a_last_statement_without_terminator() {
         assert_eq!(
             statements("SELECT 1", &postgres()),

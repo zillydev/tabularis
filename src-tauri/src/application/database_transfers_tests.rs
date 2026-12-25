@@ -484,21 +484,44 @@ impl crate::runtime::events::RuntimeEvents for RecordingEvents {
     }
 }
 
+fn sqlite_rules() -> SqlScanRules {
+    let capabilities = &crate::drivers::sqlite::SqliteDriver::new()
+        .manifest()
+        .capabilities
+        .clone();
+    SqlScanRules::new(
+        &SqlSyntax::resolve(capabilities),
+        &DumpDialect::from_capabilities("sqlite", capabilities),
+    )
+}
+
+#[test]
+fn text_values_keep_their_lines_and_semicolons() {
+    let insert = "INSERT INTO posts VALUES ('a;\n\n-- not a comment\nbody { color: red; }\n;')";
+    let script = format!("{insert};\nSELECT 1; SELECT 2;\n");
+    let mut stream = SqlStatementStream::new(Cursor::new(script), sqlite_rules());
+
+    for expected in [insert, "SELECT 1", "SELECT 2"] {
+        assert_eq!(stream.next_statement().unwrap().as_deref(), Some(expected));
+    }
+    assert_eq!(stream.next_statement().unwrap(), None);
+}
+
 #[test]
 fn streams_sql_statements_and_ignores_line_comments() {
     let input = Cursor::new(
         b"-- dump header\nCREATE TABLE users (id INTEGER);\n\nINSERT INTO users VALUES (1);\n"
             .to_vec(),
     );
-    let mut stream = SqlStatementStream::new(BufReader::new(input));
+    let mut stream = SqlStatementStream::new(BufReader::new(input), sqlite_rules());
 
     assert_eq!(
         stream.next_statement().unwrap().as_deref(),
-        Some("CREATE TABLE users (id INTEGER);")
+        Some("CREATE TABLE users (id INTEGER)")
     );
     assert_eq!(
         stream.next_statement().unwrap().as_deref(),
-        Some("INSERT INTO users VALUES (1);")
+        Some("INSERT INTO users VALUES (1)")
     );
     assert_eq!(stream.next_statement().unwrap(), None);
 }
@@ -509,11 +532,12 @@ fn bounds_each_statement_and_line_but_not_the_whole_script() {
     let script = "SELECT 01;\n".repeat(50);
     let mut stream = SqlStatementStream::with_limit(
         BufReader::new(gzip_reader(Cursor::new(gzip(script.as_bytes())))),
+        sqlite_rules(),
         11,
     );
     let mut statements = 0;
     while let Some(statement) = stream.next_statement().unwrap() {
-        assert_eq!(statement, "SELECT 01;");
+        assert_eq!(statement, "SELECT 01");
         statements += 1;
     }
     assert_eq!(statements, 50);
@@ -527,6 +551,7 @@ fn bounds_each_statement_and_line_but_not_the_whole_script() {
     for (label, input) in too_long {
         let mut stream = SqlStatementStream::with_limit(
             BufReader::new(gzip_reader(Cursor::new(gzip(input)))),
+            sqlite_rules(),
             11,
         );
         let error = loop {
@@ -542,7 +567,8 @@ fn bounds_each_statement_and_line_but_not_the_whole_script() {
         );
     }
 
-    let mut stream = SqlStatementStream::with_limit(Cursor::new(vec![b'S', 0xff, b';']), 11);
+    let mut stream =
+        SqlStatementStream::with_limit(Cursor::new(vec![b'S', 0xff, b';']), sqlite_rules(), 11);
     assert_eq!(
         stream.next_statement().unwrap_err(),
         "stream did not contain valid UTF-8"

@@ -8,7 +8,7 @@
 //! lives in `-- Key: value` comment lines, so engines' own tools run it as is.
 
 use std::collections::BTreeMap;
-use std::io::BufRead;
+use std::io::{BufRead, Read};
 
 use serde::{Deserialize, Serialize};
 
@@ -400,10 +400,18 @@ pub enum TableSqlItem {
 pub struct TableSqlReader<R: BufRead> {
     reader: R,
     rules: SqlScanRules,
+    /// A plain script has no markers: every `--` line is a comment.
+    markers: bool,
+    /// Bound on one statement or line: a small compressed file can hold a
+    /// single line of any length.
+    max_statement_bytes: u64,
     line_number: usize,
     finished: bool,
-    /// What followed a `;` on the line a statement ended on.
-    pending: String,
+    line: String,
+    /// Where the part of `line` that is not read yet starts.
+    line_at: usize,
+    /// What ends a statement after a `DELIMITER` line of the `mysql` client.
+    delimiter: Option<String>,
 }
 
 impl<R: BufRead> TableSqlReader<R> {
@@ -411,10 +419,53 @@ impl<R: BufRead> TableSqlReader<R> {
         Self {
             reader,
             rules,
+            markers: true,
+            max_statement_bytes: u64::MAX,
             line_number: 0,
             finished: false,
-            pending: String::new(),
+            line: String::new(),
+            line_at: 0,
+            delimiter: None,
         }
+    }
+
+    /// Reads any SQL script, not only a table export.
+    pub fn script(reader: R, rules: SqlScanRules, max_statement_bytes: u64) -> Self {
+        Self {
+            markers: false,
+            max_statement_bytes,
+            ..Self::new(reader, rules)
+        }
+    }
+
+    /// Whether there is unread text in `line`, after reading the next line
+    /// if there was none.
+    fn fill_line(&mut self, statement_bytes: usize) -> Result<bool, String> {
+        if self.line_at < self.line.len() {
+            return Ok(true);
+        }
+        let remaining = self
+            .max_statement_bytes
+            .saturating_sub(statement_bytes as u64);
+        let mut bytes = std::mem::take(&mut self.line).into_bytes();
+        bytes.clear();
+        self.line_at = 0;
+        let read = (&mut self.reader)
+            .take(remaining.saturating_add(1))
+            .read_until(b'\n', &mut bytes)
+            .map_err(|error| error.to_string())?;
+        if read as u64 > remaining {
+            return Err(format!(
+                "A statement or line in the SQL file exceeds the {} byte import limit",
+                self.max_statement_bytes
+            ));
+        }
+        self.line = String::from_utf8(bytes)
+            .map_err(|_| "stream did not contain valid UTF-8".to_string())?;
+        if read > 0 {
+            self.line_number += 1;
+        }
+        Ok(read > 0)
     }
 
     pub fn next_item(&mut self) -> Result<Option<TableSqlItem>, String> {
@@ -423,24 +474,14 @@ impl<R: BufRead> TableSqlReader<R> {
         }
         let mut statement = String::new();
         let mut start_line = 0;
-        let mut scanner = Scanner::new(&self.rules);
-        let mut line = String::new();
+        let rules = self.rules.clone();
+        let mut scanner = Scanner::new(&rules);
+        let mut body = RoutineBody {
+            sqlite: rules.dialect == Some(SqlDialect::Sqlite),
+            ..RoutineBody::default()
+        };
         loop {
-            line.clear();
-            let read = if self.pending.is_empty() {
-                let read = self
-                    .reader
-                    .read_line(&mut line)
-                    .map_err(|error| error.to_string())?;
-                if read > 0 {
-                    self.line_number += 1;
-                }
-                read
-            } else {
-                line = std::mem::take(&mut self.pending);
-                line.len()
-            };
-            if read == 0 {
+            if !self.fill_line(statement.len())? {
                 self.finished = true;
                 let rest = statement.trim();
                 if rest.is_empty() {
@@ -451,34 +492,50 @@ impl<R: BufRead> TableSqlReader<R> {
                     line: start_line,
                 }));
             }
+            let line = &self.line[self.line_at..];
             if statement.is_empty() {
                 let trimmed = line.trim();
-                if trimmed.is_empty() {
-                    continue;
-                }
-                if trimmed == END_MARKER {
+                let marker = self.markers.then_some(trimmed);
+                if marker == Some(END_MARKER) {
                     self.finished = true;
                     return Ok(None);
                 }
-                if let Some(name) = trimmed.strip_prefix(SECTION_PREFIX) {
-                    return Ok(Some(TableSqlItem::Section(name.trim().to_string())));
+                if let Some(name) = marker.and_then(|text| text.strip_prefix(SECTION_PREFIX)) {
+                    let name = name.trim().to_string();
+                    self.line_at = self.line.len();
+                    return Ok(Some(TableSqlItem::Section(name)));
                 }
-                if trimmed.starts_with("--")
+                if trimmed.is_empty()
+                    || trimmed.starts_with("--")
                     || (self.rules.hash_comments && trimmed.starts_with('#'))
                 {
+                    self.line_at = self.line.len();
+                    continue;
+                }
+                if let Some(delimiter) = rules.new_delimiter(trimmed) {
+                    self.delimiter = (delimiter != ";").then(|| delimiter.to_string());
+                    self.line_at = self.line.len();
                     continue;
                 }
                 start_line = self.line_number;
             }
             let mut at = 0;
             while at < line.len() {
-                let (len, code) = scanner.step(&line, at);
-                if code == Some(';') {
+                let delimiter = self
+                    .delimiter
+                    .as_deref()
+                    .filter(|text| scanner.in_code() && line[at..].starts_with(*text));
+                let (len, code) = match delimiter {
+                    Some(text) => (text.len(), None),
+                    None => scanner.step(line, at),
+                };
+                let ends = match self.delimiter {
+                    Some(_) => delimiter.is_some(),
+                    None => body.ends_statement(code),
+                };
+                if ends {
                     statement.push_str(&line[..at]);
-                    let rest = &line[at + len..];
-                    if !rest.trim().is_empty() {
-                        self.pending = rest.to_string();
-                    }
+                    self.line_at += at + len;
                     return Ok(Some(TableSqlItem::Statement {
                         sql: statement.trim().to_string(),
                         line: start_line,
@@ -486,8 +543,109 @@ impl<R: BufRead> TableSqlReader<R> {
                 }
                 at += len;
             }
-            statement.push_str(&line);
+            statement.push_str(line);
+            self.line_at = self.line.len();
         }
+    }
+}
+
+/// Tells the `;` that ends a statement from those between the statements of
+/// a trigger's or routine's `BEGIN … END`, which ends at `; END;`.
+#[derive(Default)]
+struct RoutineBody {
+    /// Every SQLite trigger is one block without others in it, so its shell
+    /// looks only for the `; END;`.
+    sqlite: bool,
+    word: String,
+    kind: StatementKind,
+    depth: usize,
+    /// Or after a `BEGIN`: where the next statement of a block starts.
+    after_semicolon: bool,
+    /// The last words were an `END` in that place, or `END label`.
+    ends_block: bool,
+    /// The last word was a `BEGIN` that opened a block.
+    after_begin: bool,
+    /// The symbol after the last word.
+    symbol: Option<char>,
+}
+
+#[derive(Default, PartialEq)]
+enum StatementKind {
+    #[default]
+    Unread,
+    /// A `CREATE` whose object is not named yet.
+    Create,
+    Routine,
+    Other,
+}
+
+impl RoutineBody {
+    fn ends_statement(&mut self, code: Option<char>) -> bool {
+        if let Some(ch) = code.filter(|ch| ch.is_alphanumeric() || *ch == '_') {
+            self.word.push(ch);
+            return false;
+        }
+        self.end_word();
+        match code {
+            Some(';') => {
+                if std::mem::take(&mut self.ends_block) {
+                    self.depth = self.depth.saturating_sub(1);
+                }
+                self.after_semicolon = true;
+                self.depth == 0
+            }
+            Some(ch) if !ch.is_whitespace() => {
+                if self.after_begin && matches!(ch, '=' | ',' | ')' | '.') {
+                    self.depth -= 1;
+                }
+                self.after_begin = false;
+                self.symbol = Some(ch);
+                self.after_semicolon = false;
+                self.ends_block = false;
+                false
+            }
+            Some(_) => false,
+            // A quoted name.
+            None => {
+                self.symbol = None;
+                false
+            }
+        }
+    }
+
+    fn end_word(&mut self) {
+        if self.word.is_empty() {
+            return;
+        }
+        let word = std::mem::take(&mut self.word).to_ascii_uppercase();
+        self.kind = match (std::mem::take(&mut self.kind), word.as_str()) {
+            (StatementKind::Unread, "CREATE") => StatementKind::Create,
+            (StatementKind::Unread, _) => StatementKind::Other,
+            (StatementKind::Create, "TRIGGER" | "PROCEDURE" | "FUNCTION" | "EVENT") => {
+                self.depth = usize::from(self.sqlite);
+                StatementKind::Routine
+            }
+            (StatementKind::Create, "TABLE" | "VIEW" | "INDEX" | "DATABASE" | "SCHEMA") => {
+                StatementKind::Other
+            }
+            (kind, _) => kind,
+        };
+        // Not a column or a parameter with that name.
+        self.after_begin = self.kind == StatementKind::Routine
+            && !self.sqlite
+            && word == "BEGIN"
+            && !matches!(self.symbol, Some('.' | ',' | '('));
+        self.symbol = None;
+        if self.after_begin {
+            self.depth += 1;
+        }
+        // `END IF` ends no block, `END label` does.
+        self.ends_block = match word.as_str() {
+            "IF" | "CASE" | "LOOP" | "WHILE" | "REPEAT" | "FOR" => false,
+            "END" => self.after_semicolon,
+            _ => self.ends_block,
+        };
+        self.after_semicolon = self.after_begin;
     }
 }
 
@@ -496,6 +654,7 @@ impl<R: BufRead> TableSqlReader<R> {
 /// the driver's resolved [`SqlSyntax`] and its dump dialect.
 #[derive(Debug, Clone)]
 pub struct SqlScanRules {
+    dialect: Option<SqlDialect>,
     quotes: Vec<ScanQuote>,
     triple_quoted_strings: bool,
     hash_comments: bool,
@@ -559,6 +718,7 @@ impl SqlScanRules {
             })
             .collect::<Vec<_>>();
         let mut rules = Self {
+            dialect: syntax.dialect,
             quotes,
             triple_quoted_strings: syntax.triple_quoted_strings,
             hash_comments: syntax.hash_comments,
@@ -569,6 +729,15 @@ impl SqlScanRules {
         };
         rules.sort_quotes();
         rules
+    }
+
+    /// The new delimiter in a `DELIMITER ;;` line, which the `mysql` client
+    /// reads itself.
+    fn new_delimiter<'a>(&self, line: &'a str) -> Option<&'a str> {
+        let (word, delimiter) = line.split_once(char::is_whitespace)?;
+        let is_command =
+            self.dialect == Some(SqlDialect::Mysql) && word.eq_ignore_ascii_case("DELIMITER");
+        is_command.then(|| delimiter.trim())
     }
 
     /// Longer openers first, so `$$`-like or multi-character quotes win.
@@ -624,27 +793,27 @@ enum ScanState {
 
 /// Walks SQL text one token start at a time and keeps the lexer state
 /// across calls, so it can be fed a file line by line.
-struct Scanner<'a> {
+pub(crate) struct Scanner<'a> {
     rules: &'a SqlScanRules,
     state: ScanState,
 }
 
 impl<'a> Scanner<'a> {
-    fn new(rules: &'a SqlScanRules) -> Self {
+    pub(crate) fn new(rules: &'a SqlScanRules) -> Self {
         Self {
             rules,
             state: ScanState::Code,
         }
     }
 
-    fn in_code(&self) -> bool {
+    pub(crate) fn in_code(&self) -> bool {
         self.state == ScanState::Code
     }
 
     /// Reads from byte `at` of `text`. Returns how many bytes it read and,
     /// when they are a plain code character (not part of a quote or a
     /// comment), that character.
-    fn step(&mut self, text: &str, at: usize) -> (usize, Option<char>) {
+    pub(crate) fn step(&mut self, text: &str, at: usize) -> (usize, Option<char>) {
         let rest = &text[at..];
         let Some(ch) = rest.chars().next() else {
             return (0, None);

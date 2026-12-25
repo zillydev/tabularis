@@ -3,11 +3,13 @@ use super::file_transfers::{ClaimedUpload, FileTransferStore};
 use super::table_row_transfers;
 use crate::commands::{register_abort_handle, unregister_abort_handle, AbortHandleMap};
 use crate::drivers::driver_trait::{DatabaseDriver, DatabaseSqlCapabilities};
+use crate::drivers::sql_syntax::SqlSyntax;
 use crate::drivers::{mysql, sqlite};
 use crate::dump_utils::DumpDialect;
 use crate::models::{ConnectionParams, Pagination, TableColumn};
 use crate::pool_manager::{get_mysql_pool, get_sqlite_pool};
 use crate::runtime::RuntimeContext;
+use crate::table_sql::{SqlScanRules, TableSqlItem, TableSqlReader};
 use crate::table_transfer::TableTransferRequest;
 use flate2::read::MultiGzDecoder;
 use futures::TryStreamExt;
@@ -1154,7 +1156,12 @@ async fn execute_import(
             "This file or driver does not support creating a database during import".into(),
         );
     }
-    let mut stream = SqlStatementStream::new(reader);
+    let capabilities = &drv.manifest().capabilities;
+    let rules = SqlScanRules::new(
+        &SqlSyntax::resolve(capabilities),
+        &DumpDialect::from_capabilities(driver, capabilities),
+    );
+    let mut stream = SqlStatementStream::new(reader, rules);
     emit_progress(
         runtime,
         session_id,
@@ -1301,71 +1308,30 @@ fn statement_error(executed: usize, error: impl std::fmt::Display, statement: &s
     )
 }
 
-struct SqlStatementStream<R: BufRead> {
-    reader: R,
-    current_statement: String,
-    line_buffer: Vec<u8>,
-    /// Bound on one statement, its lines and the comment lines between
-    /// statements: a small compressed upload can decode to a single line of
-    /// any length, which would otherwise be buffered whole.
-    max_statement_bytes: u64,
-}
+/// The statements of a script, one at a time.
+struct SqlStatementStream<R: BufRead>(TableSqlReader<R>);
 
 impl<R: BufRead> SqlStatementStream<R> {
-    fn new(reader: R) -> Self {
-        Self::with_limit(reader, super::file_transfers::MAX_FILE_TRANSFER_BYTES)
+    fn new(reader: R, rules: SqlScanRules) -> Self {
+        Self::with_limit(
+            reader,
+            rules,
+            super::file_transfers::MAX_FILE_TRANSFER_BYTES,
+        )
     }
 
-    fn with_limit(reader: R, max_statement_bytes: u64) -> Self {
-        Self {
-            reader,
-            current_statement: String::new(),
-            line_buffer: Vec::new(),
-            max_statement_bytes,
-        }
+    fn with_limit(reader: R, rules: SqlScanRules, max_statement_bytes: u64) -> Self {
+        Self(TableSqlReader::script(reader, rules, max_statement_bytes))
     }
 
     fn next_statement(&mut self) -> Result<Option<String>, String> {
-        loop {
-            self.line_buffer.clear();
-            let remaining = self
-                .max_statement_bytes
-                .saturating_sub(self.current_statement.len() as u64);
-            let read = (&mut self.reader)
-                .take(remaining.saturating_add(1))
-                .read_until(b'\n', &mut self.line_buffer)
-                .map_err(|error| error.to_string())?;
-            if read as u64 > remaining {
-                return Err(format!(
-                    "A statement or line in the SQL file exceeds the {} byte import limit",
-                    self.max_statement_bytes
-                ));
-            }
-            if read == 0 {
-                if self.current_statement.trim().is_empty() {
-                    return Ok(None);
-                }
-                return Ok(Some(
-                    std::mem::take(&mut self.current_statement)
-                        .trim()
-                        .to_string(),
-                ));
-            }
-            let line = std::str::from_utf8(&self.line_buffer)
-                .map_err(|_| "stream did not contain valid UTF-8".to_string())?;
-            let trimmed = line.trim();
-            if trimmed.starts_with("--") || trimmed.is_empty() {
-                continue;
-            }
-            self.current_statement.push_str(line);
-            if trimmed.ends_with(';') {
-                return Ok(Some(
-                    std::mem::take(&mut self.current_statement)
-                        .trim()
-                        .to_string(),
-                ));
+        while let Some(item) = self.0.next_item()? {
+            match item {
+                TableSqlItem::Statement { sql, .. } if !sql.is_empty() => return Ok(Some(sql)),
+                _ => {}
             }
         }
+        Ok(None)
     }
 }
 
