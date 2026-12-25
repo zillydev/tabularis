@@ -12,8 +12,8 @@ pub const AMBIGUOUS_ROW: &str = "Refused: several different rows match this one,
      has no primary key to tell them apart. Add a primary key, or use a SQL statement.";
 
 pub use blob::{
-    decode_blob_wire_format, encode_blob, encode_blob_full, resolve_blob_file_ref,
-    DEFAULT_MAX_BLOB_SIZE, MAX_BLOB_PREVIEW_SIZE,
+    check_whole_blob, decode_blob_wire_format, encode_blob, encode_blob_full,
+    resolve_blob_file_ref, DEFAULT_MAX_BLOB_SIZE, MAX_BLOB_PREVIEW_SIZE,
 };
 pub use column_type::{
     contains_unknown_srid, full_type_has_unknown_srid, full_type_if_distinct,

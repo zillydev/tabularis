@@ -1,4 +1,5 @@
 use super::file_transfers::{ClaimedUpload, FileTransferStore};
+use crate::drivers::common::check_whole_blob;
 use crate::drivers::driver_trait::DatabaseDriver;
 use crate::models::DatabaseSelection;
 use crate::runtime::RuntimeContext;
@@ -243,6 +244,7 @@ pub async fn update_record(
         &mut new_val,
         max_blob_size,
     )?;
+    check_whole_blob(new_val.as_str().unwrap_or_default(), max_blob_size)?;
     let (_driver_id, mut params) =
         crate::application::connections::resolve_saved_connection_params(
             runtime,
@@ -285,12 +287,14 @@ pub async fn insert_record(
     );
     let max_blob_size = max_blob_size(runtime);
     let mut uploads = Vec::new();
-    for value in data.values_mut() {
+    for (column, value) in &mut data {
         if let Some(upload) =
             resolve_upload_value(runtime.paths.data_dir(), session_id, value, max_blob_size)?
         {
             uploads.push(upload);
         }
+        check_whole_blob(value.as_str().unwrap_or_default(), max_blob_size)
+            .map_err(|error| format!("{column}: {error}"))?;
     }
     let (_driver_id, mut params) =
         crate::application::connections::resolve_saved_connection_params(

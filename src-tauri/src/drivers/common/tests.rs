@@ -50,6 +50,32 @@ fn test_decode_blob_wire_format_valid() {
 }
 
 #[test]
+fn a_blob_that_is_not_whole_is_refused() {
+    let check = |value: &str| super::check_whole_blob(value, 30_000);
+    let data = vec![7u8; 20_000];
+    let error = check(&encode_blob(&data)).unwrap_err();
+    assert!(
+        error.contains("20000") && error.contains("10240"),
+        "{error}"
+    );
+    for whole in [
+        encode_blob_full(&data),
+        encode_blob(b"small"),
+        "BLOB: a note".to_string(),
+        "text".to_string(),
+    ] {
+        assert_eq!(check(&whole), Ok(()));
+    }
+
+    let mut file = tempfile::NamedTempFile::new().unwrap();
+    std::io::Write::write_all(&mut file, &data).unwrap();
+    let path = file.path().display();
+    assert_eq!(check(&format!("BLOB_FILE_REF:20000:a/b:{path}")), Ok(()));
+    assert!(super::check_whole_blob(&format!("BLOB_FILE_REF:1:a/b:{path}"), 10).is_err());
+    assert!(check("BLOB_FILE_REF:1:a/b:/missing").is_err());
+}
+
+#[test]
 fn test_decode_blob_wire_format_not_wire_format() {
     assert!(decode_blob_wire_format("plain string", DEFAULT_MAX_BLOB_SIZE).is_none());
     assert!(decode_blob_wire_format("BLOB_NOT_VALID", DEFAULT_MAX_BLOB_SIZE).is_none());

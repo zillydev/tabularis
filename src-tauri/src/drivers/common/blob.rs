@@ -81,6 +81,37 @@ pub fn resolve_blob_file_ref(value: &str, max_size: u64) -> Result<Vec<u8>, Stri
     std::fs::read(file_path).map_err(|e| format!("Failed to read BLOB file: {}", e))
 }
 
+/// Refuses a blob value that cannot be written whole: a preview, which holds
+/// only the first [`MAX_BLOB_PREVIEW_SIZE`] bytes, or a file that is missing
+/// or too large. Written anyway, it would replace the data with a part of it,
+/// or with the wire text.
+pub fn check_whole_blob(value: &str, max_size: u64) -> Result<(), String> {
+    if value.starts_with("BLOB_FILE_REF:") {
+        let path = value.splitn(4, ':').nth(3).unwrap_or_default();
+        let size = std::fs::metadata(path)
+            .map_err(|e| format!("Failed to read BLOB file: {e}"))?
+            .len();
+        if size > max_size {
+            return Err(format!(
+                "File size ({size} bytes) exceeds the maximum of {max_size} bytes"
+            ));
+        }
+        return Ok(());
+    }
+    let declared = value
+        .strip_prefix("BLOB:")
+        .and_then(|rest| rest.split(':').next())
+        .and_then(|size| size.parse::<usize>().ok());
+    match (declared, decode_blob_wire_format(value, max_size)) {
+        (Some(size), Some(bytes)) if bytes.len() < size => Err(format!(
+            "This blob has {size} bytes, but only the first {} are loaded, so it was not \
+             written. Copy it with INSERT … SELECT, or load it from a file.",
+            bytes.len()
+        )),
+        _ => Ok(()),
+    }
+}
+
 /// Decodes the canonical blob wire format back to raw bytes.
 ///
 /// Expected format: "BLOB:<total_size_bytes>:<mime_type>:<base64_data>"
