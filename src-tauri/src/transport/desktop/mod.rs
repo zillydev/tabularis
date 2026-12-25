@@ -409,6 +409,7 @@ pub fn run(args: crate::cli::Args, log_buffer: crate::logger::SharedLogBuffer) {
             commands::get_connections,
             commands::get_connection_by_id,
             commands::disconnect_connection,
+            commands::is_open_elsewhere,
             commands::register_active_connection,
             commands::get_active_connections,
             commands::get_data_types,

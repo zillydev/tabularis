@@ -14,6 +14,9 @@ use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
+/// Tells every window to let go of a connection that [`disconnect`] closed everywhere.
+pub const CLOSED_EVERYWHERE_EVENT: &str = "connection-closed-everywhere";
+
 type TabIds = HashSet<String>;
 
 /// The tabs of each connection id and window label. A window that is still
@@ -174,6 +177,10 @@ pub fn is_open_in(connection_id: &str, window: &str) -> bool {
     windows().tabs_of(connection_id, window).is_some()
 }
 
+pub fn is_open_elsewhere(connection_id: &str, window: &str) -> bool {
+    windows().others(connection_id, window).next().is_some()
+}
+
 pub fn is_tab_elsewhere(connection_id: &str, window: &str, tab_id: &str) -> bool {
     windows()
         .others(connection_id, window)
@@ -193,11 +200,20 @@ pub async fn disconnect(
     window: &str,
     everywhere: bool,
 ) -> Result<(), String> {
+    if everywhere {
+        forget_connection(connection_id);
+        // Before the pools close, so no window saves its edits in the meantime.
+        let payload = serde_json::json!({"connectionId": connection_id});
+        if let Err(error) = runtime.events.emit(CLOSED_EVERYWHERE_EVENT, payload) {
+            log::error!("Failed to tell the windows that '{connection_id}' closed: {error}");
+        }
+        return connections::disconnect_connection(runtime, None, None, connection_id).await;
+    }
     let kept = {
         let mut windows = windows();
         windows.remove(connection_id, window);
         let is_elsewhere = windows.others(connection_id, window).next().is_some();
-        (is_elsewhere && !everywhere).then(|| windows.tabs_elsewhere(connection_id, window))
+        is_elsewhere.then(|| windows.tabs_elsewhere(connection_id, window))
     };
     match kept {
         Some(tabs) => {

@@ -2590,6 +2590,7 @@
     "discardSqlFileChanges": "放棄更改",
     "discardTableEditsTitle": "要放棄未儲存的更改嗎？",
     "discardEditsOnCloseMessage": "資料表有未儲存的更改。關閉會將其放棄。",
+    "discardEditsElsewhereMessage": "此連線也在另一個視窗中開啟。該視窗中未儲存的資料表更改將被放棄。",
     "discardTableEditsMessage": "此資料表有未儲存的更改。載入新資料列會將其放棄。",
     "discardTableEdits": "放棄更改",
     "saveFile": "儲存",

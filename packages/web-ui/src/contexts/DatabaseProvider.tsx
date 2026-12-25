@@ -2048,28 +2048,25 @@ export const DatabaseProvider = ({children}: {children: ReactNode}) => {
         }
     };
 
-    const detachConnection = useCallback(
-        (connectionId: string) => {
-            connectionAttemptsRef.current.delete(connectionId);
-            clearAutocompleteCache(connectionId);
+    const detachConnection = useCallback((connectionId: string) => {
+        connectionAttemptsRef.current.delete(connectionId);
+        clearAutocompleteCache(connectionId);
 
-            setOpenConnectionIds((prev) => prev.filter((id) => id !== connectionId));
-            setConnectionDataMap((prev) => {
-                const newMap = {...prev};
-                delete newMap[connectionId];
-                return newMap;
-            });
+        setOpenConnectionIds((prev) => prev.filter((id) => id !== connectionId));
+        setConnectionDataMap((prev) => {
+            const newMap = {...prev};
+            delete newMap[connectionId];
+            return newMap;
+        });
 
-            setActiveConnectionId((prev) => {
-                if (prev !== connectionId) return prev;
-                const remaining = openConnectionIds.filter((id) => id !== connectionId);
-                if (remaining.length > 0) return remaining[0];
-                setActiveTable(null);
-                return null;
-            });
-        },
-        [openConnectionIds],
-    );
+        setActiveConnectionId((prev) => {
+            if (prev !== connectionId) return prev;
+            const remaining = openConnectionIdsRef.current.filter((id) => id !== connectionId);
+            if (remaining.length > 0) return remaining[0];
+            setActiveTable(null);
+            return null;
+        });
+    }, []);
 
     const switchConnection = useCallback(
         (connectionId: string) => {
@@ -2269,33 +2266,25 @@ export const DatabaseProvider = ({children}: {children: ReactNode}) => {
     // Listen for backend health-check failures and clean up dead connections.
     useEffect(() => {
         const unlisten = client.subscribe('connection-health-failed', (payload) => {
-            const {connectionId} = payload;
-            connectionAttemptsRef.current.delete(connectionId);
             console.warn(
-                `[DatabaseProvider] Connection health check failed for ${connectionId}: ${payload.error}`,
+                `[DatabaseProvider] Connection health check failed for ${payload.connectionId}: ${payload.error}`,
             );
-
-            clearAutocompleteCache(connectionId);
-
-            setOpenConnectionIds((prev) => prev.filter((id) => id !== connectionId));
-            setConnectionDataMap((prev) => {
-                const next = {...prev};
-                delete next[connectionId];
-                return next;
-            });
-
-            setActiveConnectionId((prev) => {
-                if (prev !== connectionId) return prev;
-                const remaining = openConnectionIdsRef.current.filter((id) => id !== connectionId);
-                if (remaining.length > 0) return remaining[0];
-                setActiveTable(null);
-                return null;
-            });
+            detachConnection(payload.connectionId);
         });
         return () => {
             unlisten.then((fn) => fn());
         };
-    }, [client]);
+    }, [client, detachConnection]);
+
+    // Another window closed the connection everywhere to edit or delete it.
+    useEffect(() => {
+        const unlisten = client.subscribe('connection-closed-everywhere', ({connectionId}) =>
+            detachConnection(connectionId),
+        );
+        return () => {
+            unlisten.then((fn) => fn());
+        };
+    }, [client, detachConnection]);
 
     // Track the set of connections open anywhere (across all windows). Seed from
     // the backend snapshot, then keep in sync via the broadcast event.

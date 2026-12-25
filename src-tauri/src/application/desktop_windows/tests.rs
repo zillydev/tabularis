@@ -1,23 +1,35 @@
 use super::*;
-use crate::runtime::events::NoopRuntimeEvents;
+use crate::runtime::events::RuntimeEvents;
 use crate::runtime::paths::FixedRuntimePaths;
 use crate::runtime::secrets::KeyringRuntimeSecrets;
 use serde_json::json;
 use std::sync::Arc;
 
+#[derive(Default)]
+struct RecordingEvents(Mutex<Vec<(String, Value)>>);
+
+impl RuntimeEvents for RecordingEvents {
+    fn emit(&self, event: &str, payload: Value) -> Result<(), String> {
+        self.0.lock().unwrap().push((event.to_string(), payload));
+        Ok(())
+    }
+}
+
 /// A connection id of its own, because the registry is shared by the whole process.
 struct Fixture {
     runtime: RuntimeContext,
     connection: String,
+    events: Arc<RecordingEvents>,
     _dir: tempfile::TempDir,
 }
 
 fn fixture() -> Fixture {
     let dir = tempfile::tempdir().unwrap();
     let connection = uuid::Uuid::new_v4().to_string();
+    let events = Arc::new(RecordingEvents::default());
     let runtime = RuntimeContext::new(
         Arc::new(FixedRuntimePaths::new(dir.path().into(), dir.path().into())),
-        Arc::new(NoopRuntimeEvents),
+        events.clone(),
         Arc::new(KeyringRuntimeSecrets),
     );
     std::fs::write(
@@ -31,6 +43,7 @@ fn fixture() -> Fixture {
     Fixture {
         runtime,
         connection,
+        events,
         _dir: dir,
     }
 }
@@ -70,6 +83,17 @@ impl Fixture {
         disconnect(&self.runtime, &self.connection, window, false)
             .await
             .unwrap();
+    }
+
+    fn closed_everywhere(&self) -> Vec<Value> {
+        self.events
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(event, _)| event == CLOSED_EVERYWHERE_EVENT)
+            .map(|(_, payload)| payload.clone())
+            .collect()
     }
 }
 
@@ -250,4 +274,47 @@ async fn pools_close_with_the_last_window() {
     assert!(is_active().await);
     window_closed(&db.runtime, "closed last").await;
     assert!(!is_active().await);
+}
+
+#[tokio::test]
+async fn closing_everywhere_takes_the_connection_from_every_window() {
+    let db = fixture();
+    let other = fixture();
+    db.open("one");
+    db.open("two");
+    other.open("two");
+    disconnect(&db.runtime, &db.connection, "one", true)
+        .await
+        .unwrap();
+    assert!(!is_open_in(&db.connection, "one"));
+    assert!(!is_open_in(&db.connection, "two"));
+    assert!(is_open_in(&other.connection, "two"));
+    assert_eq!(
+        db.closed_everywhere(),
+        [json!({"connectionId": db.connection})]
+    );
+}
+
+#[tokio::test]
+async fn closing_one_window_does_not_detach_the_others() {
+    let db = fixture();
+    db.open("one");
+    db.open("two");
+    db.close("one").await;
+    assert!(is_open_in(&db.connection, "two"));
+    db.close("two").await;
+    assert!(db.closed_everywhere().is_empty());
+}
+
+#[tokio::test]
+async fn open_elsewhere_means_in_another_window() {
+    let db = fixture();
+    assert!(!is_open_elsewhere(&db.connection, "one"));
+    db.open("one");
+    assert!(!is_open_elsewhere(&db.connection, "one"));
+    assert!(is_open_elsewhere(&db.connection, "two"));
+    db.open("two");
+    assert!(is_open_elsewhere(&db.connection, "one"));
+    db.close("two").await;
+    assert!(!is_open_elsewhere(&db.connection, "one"));
 }

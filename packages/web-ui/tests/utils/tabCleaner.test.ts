@@ -1,5 +1,5 @@
 import {describe, it, expect} from 'vitest';
-import {cleanTabForStorage, restoreTabFromStorage} from '@/utils/tabCleaner';
+import {cleanTabForStorage, resetConnectionTabs, restoreTabFromStorage} from '@/utils/tabCleaner';
 import type {Tab} from '@/types/editor';
 
 describe('tabCleaner', () => {
@@ -24,6 +24,20 @@ describe('tabCleaner', () => {
         expect(cleanTabForStorage(tab).pinned).toBe(true);
         expect(restoreTabFromStorage(cleanTabForStorage(tab)).pinned).toBe(true);
     });
+
+    it('resets the tabs of one connection and leaves the others as they are', () => {
+        const edited = (id: string, connectionId: string): Tab => ({
+            ...restoreTabFromStorage({id, connectionId, query: 'SELECT 1'}),
+            result: {columns: ['id'], rows: [[1]], affected_rows: 0},
+            pendingDeletions: {1: {id: 1}} as unknown as Tab['pendingDeletions'],
+        });
+        const other = edited('b', 'other');
+        const [reset, kept] = resetConnectionTabs([edited('a', 'closed'), other], 'closed');
+        expect(reset).toMatchObject({id: 'a', query: 'SELECT 1', result: null});
+        expect(reset.pendingDeletions).toBeUndefined();
+        expect(kept).toBe(other);
+    });
+
     describe('cleanTabForStorage', () => {
         it('should preserve persistent fields', () => {
             const tab: Tab = {

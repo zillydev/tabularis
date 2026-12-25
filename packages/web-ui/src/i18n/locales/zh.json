@@ -2513,6 +2513,7 @@
     "discardSqlFileChanges": "放弃更改",
     "discardTableEditsTitle": "要放弃未保存的更改吗？",
     "discardEditsOnCloseMessage": "表有未保存的更改。关闭会将其放弃。",
+    "discardEditsElsewhereMessage": "此连接也在另一个窗口中打开。该窗口中未保存的表更改将被放弃。",
     "discardTableEditsMessage": "此表有未保存的更改。加载新行会将其放弃。",
     "discardTableEdits": "放弃更改",
     "saveFile": "保存",

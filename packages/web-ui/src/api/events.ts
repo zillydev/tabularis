@@ -38,6 +38,8 @@ export interface EventMap {
     'session-transaction-ended': EventDefinition<TabTransactionEndedEvent, 'database'>;
     'connection-test-progress': EventDefinition<ConnectionTestProgressPayload, 'database'>;
     'connection-health-failed': EventDefinition<{connectionId: string; error: string}, 'database'>;
+    /** Desktop only: a disconnect with `allWindows` closed it, so every window lets go of it. */
+    'connection-closed-everywhere': EventDefinition<{connectionId: string}, 'database'>;
     'connection-lifecycle': EventDefinition<ConnectionLifecycleEvent, 'database'>;
     'connections:active-changed': EventDefinition<string[], 'database'>;
     'database-dropped': EventDefinition<{connectionId: string; database: string}, 'database'>;
@@ -146,6 +148,7 @@ export const EVENT_AUTHORIZATION = {
     'session-transaction-ended': 'database',
     'connection-test-progress': 'database',
     'connection-health-failed': 'database',
+    'connection-closed-everywhere': 'database',
     'connection-lifecycle': 'database',
     'connections:active-changed': 'database',
     'database-dropped': 'database',

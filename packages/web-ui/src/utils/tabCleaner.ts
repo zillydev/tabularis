@@ -126,3 +126,10 @@ export function restoreTabFromStorage(cleanedTab: Partial<Tab>): Tab {
         notebookState: undefined,
     };
 }
+
+/** `tabs` with those of a connection as they are saved: without results and staged edits. */
+export function resetConnectionTabs(tabs: Tab[], connectionId: string): Tab[] {
+    return tabs.map((tab) =>
+        tab.connectionId === connectionId ? restoreTabFromStorage(cleanTabForStorage(tab)) : tab,
+    );
+}

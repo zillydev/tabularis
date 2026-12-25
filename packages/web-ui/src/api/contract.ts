@@ -1189,6 +1189,8 @@ export interface CommandMap {
         void,
         'database'
     >;
+    /** Whether another desktop window has the connection open; always false in a browser. */
+    is_open_elsewhere: CommandDefinition<ConnectionIdRequest, boolean, 'database'>;
 
     export_connections_file: CommandDefinition<
         {

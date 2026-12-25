@@ -2604,6 +2604,7 @@
     "discardSqlFileChanges": "Descartar alterações",
     "discardTableEditsTitle": "Descartar as alterações não salvas?",
     "discardEditsOnCloseMessage": "Há alterações de tabela não salvas. Elas serão descartadas ao fechar.",
+    "discardEditsElsewhereMessage": "Esta conexão também está aberta em outra janela. As alterações de tabela não salvas nela serão descartadas.",
     "discardTableEditsMessage": "Esta tabela tem alterações não salvas. Elas serão descartadas ao carregar novas linhas.",
     "discardTableEdits": "Descartar alterações",
     "saveFile": "Salvar",

@@ -2696,6 +2696,7 @@
     "discardSqlFileChanges": "Descartar cambios",
     "discardTableEditsTitle": "¿Descartar los cambios sin guardar?",
     "discardEditsOnCloseMessage": "Hay cambios de tabla sin guardar. Se descartarán al cerrar.",
+    "discardEditsElsewhereMessage": "Esta conexión también está abierta en otra ventana. Los cambios de tabla sin guardar en ella se descartarán.",
     "discardTableEditsMessage": "Esta tabla tiene cambios sin guardar. Se descartarán al cargar nuevas filas.",
     "discardTableEdits": "Descartar cambios",
     "saveFile": "Guardar",

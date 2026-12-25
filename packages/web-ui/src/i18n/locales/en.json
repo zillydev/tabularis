@@ -2623,6 +2623,7 @@
     "discardSqlFileChanges": "Discard Changes",
     "discardTableEditsTitle": "Discard unsaved edits?",
     "discardEditsOnCloseMessage": "There are unsaved table edits. Closing will discard them.",
+    "discardEditsElsewhereMessage": "This connection is also open in another window. Any unsaved table edits there will be discarded.",
     "discardTableEditsMessage": "This table has unsaved edits. Loading new rows will discard them.",
     "discardTableEdits": "Discard Edits",
     "saveFile": "Save",

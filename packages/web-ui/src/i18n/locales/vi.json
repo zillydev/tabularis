@@ -2581,6 +2581,7 @@
     "discardSqlFileChanges": "Bỏ thay đổi",
     "discardTableEditsTitle": "Bỏ các thay đổi chưa lưu?",
     "discardEditsOnCloseMessage": "Có thay đổi bảng chưa lưu. Chúng sẽ bị mất khi đóng.",
+    "discardEditsElsewhereMessage": "Kết nối này cũng đang mở trong một cửa sổ khác. Mọi thay đổi bảng chưa lưu ở đó sẽ bị mất.",
     "discardTableEditsMessage": "Bảng này có thay đổi chưa lưu. Chúng sẽ bị mất khi tải các hàng mới.",
     "discardTableEdits": "Bỏ thay đổi",
     "saveFile": "Lưu",

@@ -2550,6 +2550,7 @@
     "discardSqlFileChanges": "変更を破棄",
     "discardTableEditsTitle": "未保存の変更を破棄しますか？",
     "discardEditsOnCloseMessage": "テーブルに未保存の変更があります。閉じると破棄されます。",
+    "discardEditsElsewhereMessage": "この接続は別のウィンドウでも開いています。そのウィンドウで未保存のテーブルの変更は破棄されます。",
     "discardTableEditsMessage": "このテーブルには未保存の変更があります。新しい行を読み込むと破棄されます。",
     "discardTableEdits": "変更を破棄",
     "saveFile": "保存",

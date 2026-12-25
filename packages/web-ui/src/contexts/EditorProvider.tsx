@@ -43,6 +43,7 @@ import {
     createSchemaCacheEntry,
     dropSchemaCacheForConnection,
 } from '@/utils/editor';
+import {resetConnectionTabs} from '@/utils/tabCleaner';
 import {moveTab} from '@/utils/tabDnd';
 import {
     getBulkClosedTabIds,
@@ -152,6 +153,19 @@ export const EditorProvider = ({children}: {children: ReactNode}) => {
     useEffect(() => {
         forgetPinnedResultsOutside(openConnectionIds);
     }, [openConnectionIds]);
+
+    // The tabs stay in memory while another connection is active, and reopening
+    // this one must not save their edits to the server it points at by then.
+    useEffect(() => {
+        const unlisten = client
+            .subscribe('connection-closed-everywhere', ({connectionId}) =>
+                setTabs((prev) => resetConnectionTabs(prev, connectionId)),
+            )
+            .catch(() => undefined);
+        return () => {
+            void unlisten.then((stop) => stop?.());
+        };
+    }, [client]);
 
     // Save and forget notebooks whose tab or connection closed, so reopening one
     // reads the file, which another window may have changed.

@@ -2799,6 +2799,12 @@ pub async fn disconnect_connection<R: Runtime>(
     .await
 }
 
+/// Whether a window other than the calling one has the connection open.
+#[tauri::command]
+pub fn is_open_elsewhere<R: Runtime>(window: Window<R>, connection_id: String) -> bool {
+    crate::application::desktop_windows::is_open_elsewhere(&connection_id, window.label())
+}
+
 /// Maps generic inferred types (emitted by the clipboard parser) to
 /// driver-specific type names. Returns names in the same order as `kinds`.
 #[tauri::command]

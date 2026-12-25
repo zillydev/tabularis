@@ -2552,6 +2552,7 @@
     "discardSqlFileChanges": "Änderungen verwerfen",
     "discardTableEditsTitle": "Nicht gespeicherte Änderungen verwerfen?",
     "discardEditsOnCloseMessage": "Es gibt nicht gespeicherte Tabellenänderungen. Sie gehen beim Schließen verloren.",
+    "discardEditsElsewhereMessage": "Diese Verbindung ist auch in einem anderen Fenster geöffnet. Nicht gespeicherte Tabellenänderungen dort gehen verloren.",
     "discardTableEditsMessage": "Diese Tabelle hat nicht gespeicherte Änderungen. Sie gehen verloren, wenn neue Zeilen geladen werden.",
     "discardTableEdits": "Änderungen verwerfen",
     "saveFile": "Speichern",

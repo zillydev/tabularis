@@ -132,6 +132,15 @@ describe('HttpTransport', () => {
         },
     );
 
+    it('answers without the server that no other window has a connection open', async () => {
+        const fetchRequest = vi.fn<typeof fetch>();
+        const transport = new HttpTransport({fetch: fetchRequest});
+        await expect(transport.call('is_open_elsewhere', {connectionId: 'db'})).resolves.toBe(
+            false,
+        );
+        expect(fetchRequest).not.toHaveBeenCalled();
+    });
+
     it('uses the configured build prefix when no transport URL is supplied', async () => {
         vi.stubEnv('BASE_URL', '/tools/database/');
         try {

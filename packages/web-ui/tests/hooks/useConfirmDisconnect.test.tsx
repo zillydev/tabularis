@@ -6,9 +6,11 @@ import {useConfirmDisconnect} from '@/hooks/useConfirmDisconnect';
 
 const mocks = vi.hoisted(() => ({
     platform: {confirm: vi.fn()},
+    client: {call: vi.fn()},
     guardConnection: vi.fn((_id: string, proceed: () => void) => proceed()),
 }));
 vi.mock('@/hooks/usePlatformCapabilities', () => ({usePlatformCapabilities: () => mocks.platform}));
+vi.mock('@/hooks/useTabularisClient', () => ({useTabularisClient: () => mocks.client}));
 vi.mock('@/hooks/useTransactionGuard', () => ({
     useTransactionGuard: () => ({guardConnection: mocks.guardConnection}),
 }));
@@ -33,6 +35,7 @@ const confirmDisconnect = () =>
 describe('useConfirmDisconnect', () => {
     beforeEach(() => {
         mocks.platform.confirm.mockReset();
+        mocks.client.call.mockReset();
         mocks.guardConnection.mockClear();
     });
 
@@ -50,6 +53,55 @@ describe('useConfirmDisconnect', () => {
 
     it('asks nothing about edits on another connection', async () => {
         expect(await confirmDisconnect()('clean')).toBe(true);
+        expect(mocks.platform.confirm).not.toHaveBeenCalled();
+    });
+
+    describe('in every window', () => {
+        const everywhere = {allWindows: true} as const;
+        const asked = () =>
+            mocks.platform.confirm.mock.calls.map(([{message}]) => message as string);
+
+        it('keeps the connection when the edits of another window are to stay', async () => {
+            mocks.client.call.mockResolvedValue(true);
+            mocks.platform.confirm.mockResolvedValue(false);
+            expect(await confirmDisconnect()('clean', everywhere)).toBe(false);
+            expect(mocks.client.call).toHaveBeenCalledWith('is_open_elsewhere', {
+                connectionId: 'clean',
+            });
+            expect(asked()).toEqual(['editor.discardEditsElsewhereMessage']);
+            expect(mocks.guardConnection).not.toHaveBeenCalled();
+        });
+
+        it('asks once about the edits here and in another window', async () => {
+            mocks.client.call.mockResolvedValue(true);
+            mocks.platform.confirm.mockResolvedValue(true);
+            expect(await confirmDisconnect()('edited', everywhere)).toBe(true);
+            expect(asked()).toEqual([
+                'editor.discardEditsOnCloseMessage\n\neditor.discardEditsElsewhereMessage',
+            ]);
+            expect(mocks.guardConnection).toHaveBeenCalledOnce();
+        });
+
+        it('asks nothing when no other window has the connection', async () => {
+            mocks.client.call.mockResolvedValue(false);
+            expect(await confirmDisconnect()('clean', everywhere)).toBe(true);
+            expect(mocks.platform.confirm).not.toHaveBeenCalled();
+        });
+
+        it('asks when the other windows cannot be checked', async () => {
+            const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+            mocks.client.call.mockRejectedValue(new Error('no answer'));
+            mocks.platform.confirm.mockResolvedValue(false);
+            expect(await confirmDisconnect()('clean', everywhere)).toBe(false);
+            expect(asked()).toEqual(['editor.discardEditsElsewhereMessage']);
+            logged.mockRestore();
+        });
+    });
+
+    it('does not mention other windows when only this one disconnects', async () => {
+        mocks.client.call.mockResolvedValue(true);
+        expect(await confirmDisconnect()('clean')).toBe(true);
+        expect(mocks.client.call).not.toHaveBeenCalled();
         expect(mocks.platform.confirm).not.toHaveBeenCalled();
     });
 });

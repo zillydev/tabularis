@@ -2613,6 +2613,7 @@
     "discardSqlFileChanges": "Scarta modifiche",
     "discardTableEditsTitle": "Scartare le modifiche non salvate?",
     "discardEditsOnCloseMessage": "Ci sono modifiche alla tabella non salvate. Andranno perse alla chiusura.",
+    "discardEditsElsewhereMessage": "Questa connessione è aperta anche in un'altra finestra. Le modifiche alla tabella non salvate in quella finestra andranno perse.",
     "discardTableEditsMessage": "Questa tabella ha modifiche non salvate. Andranno perse caricando nuove righe.",
     "discardTableEdits": "Scarta modifiche",
     "saveFile": "Salva",

@@ -7,9 +7,14 @@ import {useEditor} from '@/hooks/useEditor';
 import {getNotebookState, loadNotebook} from '@/utils/notebookStore';
 
 const {call} = vi.hoisted(() => ({call: vi.fn()}));
+type Handler = (payload: {connectionId: string}) => void;
+const handlers = vi.hoisted(() => new Map<string, Handler>());
 const client = vi.hoisted(() => ({
     call: (...args: unknown[]) => call(...args),
-    subscribe: () => Promise.resolve(() => undefined),
+    subscribe: (event: string, handler: Handler) => {
+        handlers.set(event, handler);
+        return Promise.resolve(() => undefined);
+    },
 }));
 vi.mock('@/hooks/useTabularisClient', () => ({useTabularisClient: () => client}));
 
@@ -87,6 +92,25 @@ describe('EditorProvider when a connection is opened again', () => {
         expect(editor.current.tabs.map((t) => t.id)).toEqual(['b', 'c', 'd']);
         expect(editor.current.tabs[0].query).toBe('edited elsewhere');
         expect(editor.current.tabs[1].result).toEqual(result);
+    });
+
+    it('drops the results and staged edits of a connection closed in every window', async () => {
+        stored = [storedTab('a', 'SELECT 1')];
+        const {result: editor, show} = renderEditor();
+        await show('conn-1');
+        const pendingDeletions = {1: {id: 1}};
+        act(() => editor.current.updateTab('a', {result, pendingDeletions}));
+
+        await act(async () =>
+            handlers.get('connection-closed-everywhere')!({connectionId: 'conn-1'}),
+        );
+        await show('conn-2', ['conn-2']);
+        await show('conn-1', ['conn-2', 'conn-1']);
+
+        expect(editor.current.tabs).toHaveLength(1);
+        expect(editor.current.tabs[0]).toMatchObject({query: 'SELECT 1', result: null});
+        expect(editor.current.tabs[0].pendingDeletions).toBeUndefined();
+        expect(saves().every((save) => save.preferences.tabs.length === 1)).toBe(true);
     });
 
     it('keeps the tabs in memory when the file cannot be read', async () => {

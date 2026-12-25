@@ -233,6 +233,7 @@ impl WebEventBus {
         match event {
             "connection-test-progress"
             | "connection-health-failed"
+            | "connection-closed-everywhere"
             | "connection-lifecycle"
             | "connections:active-changed"
             | "database-dropped"

@@ -123,6 +123,10 @@ export class HttpTransport implements TabularisTransport {
         request: CommandRequest<K>,
         options?: CommandCallOptions,
     ): Promise<CommandResponse<K>> {
+        // The server knows browser sessions, not windows.
+        if (command === 'is_open_elsewhere') {
+            return Promise.resolve(false as CommandResponse<K>);
+        }
         return this.callRpc<CommandResponse<K>>(command, request, options);
     }
 

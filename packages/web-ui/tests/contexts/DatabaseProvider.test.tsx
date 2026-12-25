@@ -588,6 +588,39 @@ describe('DatabaseProvider', () => {
         expect(result.current.views).toHaveLength(0);
     });
 
+    it.each(['connection-closed-everywhere', 'connection-health-failed'])(
+        'lets go of an open connection on %s and keeps the others',
+        async (event) => {
+            vi.spyOn(console, 'warn').mockImplementation(() => {});
+            const answer = vi.mocked(invoke).getMockImplementation()!;
+            const other = {...mockConnections[0], id: 'conn-456'};
+            vi.mocked(invoke).mockImplementation((cmd, args) =>
+                cmd === 'get_connections'
+                    ? Promise.resolve([...mockConnections, other])
+                    : answer(cmd, args),
+            );
+            const wrapper = ({children}: {children: React.ReactNode}) =>
+                React.createElement(DatabaseProvider, null, children);
+            const {result} = renderHook(() => useDatabase(), {wrapper});
+            await act(async () => {
+                await result.current.connect('conn-456');
+                await result.current.connect('conn-123');
+            });
+            await waitFor(() => expect(result.current.activeConnectionId).toBe('conn-123'));
+
+            const handler = vi
+                .mocked(useTabularisClient().subscribe)
+                .mock.calls.find(([name]) => name === event)![1] as (payload: object) => void;
+            act(() => handler({connectionId: 'conn-123', error: 'gone'}));
+
+            expect(result.current.openConnectionIds).toEqual(['conn-456']);
+            expect(result.current.connectionDataMap['conn-123']).toBeUndefined();
+            expect(result.current.activeConnectionId).toBe('conn-456');
+            act(() => handler({connectionId: 'conn-456', error: 'gone'}));
+            expect(result.current.activeConnectionId).toBeNull();
+        },
+    );
+
     it('should keep previous connection open when connecting to a new one', async () => {
         vi.mocked(invoke).mockImplementation((cmd: string, args?: Record<string, unknown>) => {
             if (cmd === 'get_connections') return Promise.resolve(mockConnections);

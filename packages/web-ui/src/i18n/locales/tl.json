@@ -2571,6 +2571,7 @@
     "discardSqlFileChanges": "Itapon ang mga pagbabago",
     "discardTableEditsTitle": "Itapon ang mga hindi pa naka-save na pagbabago?",
     "discardEditsOnCloseMessage": "May mga hindi pa naka-save na pagbabago sa talahanayan. Mawawala ang mga ito kapag isinara.",
+    "discardEditsElsewhereMessage": "Bukas din ang koneksyong ito sa ibang window. Mawawala ang anumang hindi pa naka-save na pagbabago sa talahanayan doon.",
     "discardTableEditsMessage": "May mga hindi pa naka-save na pagbabago ang talahanayang ito. Mawawala ang mga ito kapag nag-load ng mga bagong hilera.",
     "discardTableEdits": "Itapon ang mga pagbabago",
     "saveFile": "I-save",

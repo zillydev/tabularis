@@ -2625,6 +2625,7 @@
     "discardSqlFileChanges": "Ignorer les modifications",
     "discardTableEditsTitle": "Ignorer les modifications non enregistrées ?",
     "discardEditsOnCloseMessage": "Des modifications de table ne sont pas enregistrées. Elles seront perdues à la fermeture.",
+    "discardEditsElsewhereMessage": "Cette connexion est aussi ouverte dans une autre fenêtre. Les modifications de table non enregistrées y seront perdues.",
     "discardTableEditsMessage": "Cette table contient des modifications non enregistrées. Elles seront perdues au chargement de nouvelles lignes.",
     "discardTableEdits": "Ignorer les modifications",
     "saveFile": "Enregistrer",
