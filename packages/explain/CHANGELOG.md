@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.5.0](https://github.com/zillydev/tabularis/compare/explain-v0.4.0...explain-v0.5.0) (2026-12-25)
+
+
+### Features
+
+* **explain:** find plan nodes by operator, relation or index ([#1933](https://github.com/zillydev/tabularis/issues/1933)) ([332a2f7](https://github.com/zillydev/tabularis/commit/332a2f7f7c48e80b6c69b1f06173301c3e7a4ba8))
+
+
+### Bug Fixes
+
+* **connections:** use shared outside-click handling for environment menu ([ad810a1](https://github.com/zillydev/tabularis/commit/ad810a107b524ef685ff5e6eb4ded60dfa2447f1))
+* **editor:** integrate Vim mode and preserve notebook content height ([efe3205](https://github.com/zillydev/tabularis/commit/efe3205ccca21873b428cc3b98a4a5a84e9e223e))
+* **explain:** cancel the graph's fit-view timer when it unmounts ([7ffaba8](https://github.com/zillydev/tabularis/commit/7ffaba8311c10b4b0368aa6c0dfaafffea208246))
+* **explain:** cancel the graph's fit-view timer when it unmounts ([97dce42](https://github.com/zillydev/tabularis/commit/97dce4217153e14a5c7163b531a07c38307a2e3d))
+* **explain:** count MySQL and MariaDB loops once in Visual Explain times ([#1922](https://github.com/zillydev/tabularis/issues/1922)) ([4134f72](https://github.com/zillydev/tabularis/commit/4134f72f18c85e559b8e6ebf05fbf779d19885b0))
+* **explain:** restore Visual Explain colours and keep them readable in every theme ([#1920](https://github.com/zillydev/tabularis/issues/1920)) ([a73d4db](https://github.com/zillydev/tabularis/commit/a73d4dbfb6afd795839310874acb8024cb8449a3))
+
 ## [0.4.0](https://github.com/TabularisDB/tabularis/compare/explain-v0.3.1...explain-v0.4.0) (2026-12-18)
 
 
