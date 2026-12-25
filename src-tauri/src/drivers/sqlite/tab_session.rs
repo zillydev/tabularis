@@ -16,8 +16,8 @@ use super::acquire_sqlite_run;
 use super::cancel::{is_stopped, session_effect, InFlight, CANCEL_GRACE};
 use crate::drivers::driver_trait::{BatchProgressFn, QuerySession};
 use crate::drivers::pinned_sessions::{
-    check_pinned_database, only_prepares_session, run_batch_task, PinnedConnection, PinnedSessions,
-    Stop, NO_TAB_FOR_TRANSACTION, SETTING_HAS_NO_EFFECT,
+    check_pinned_database, not_run_after_failure, only_prepares_session, run_batch_task,
+    PinnedConnection, PinnedSessions, Stop, NO_TAB_FOR_TRANSACTION, SETTING_HAS_NO_EFFECT,
 };
 use crate::models::{BatchStatementResult, ConnectionParams, QueryResult};
 
@@ -133,10 +133,8 @@ impl Batch {
         Ok(open)
     }
 
-    /// Run the queries in order until Stop. A failed statement is reported
-    /// in its result and does not stop the batch, except when the rest would
-    /// go on outside the transaction it was written for: after a timeout, or
-    /// when the failure made SQLite roll back.
+    /// Run the queries in order until Stop or the first failure, after which
+    /// the rest is reported as not run.
     async fn run_statements(
         &self,
         run: &mut InFlight,
@@ -144,14 +142,14 @@ impl Batch {
         stop: &mut Stop,
         state: &mut TransactionState,
     ) -> Result<(), String> {
-        let mut not_run: Option<&str> = None;
+        let mut not_run: Option<String> = None;
         for (index, query) in self.queries.iter().enumerate() {
             if stop.requested() {
                 break;
             }
             let start = Instant::now();
-            let outcome = match not_run {
-                Some(reason) => Err(reason.to_string()),
+            let outcome = match &not_run {
+                Some(reason) => Err(reason.clone()),
                 None => {
                     let outcome = self.run_statement(run, query, stop).await?;
                     let was_open = std::mem::replace(&mut state.open, run.in_transaction().await?);
@@ -159,11 +157,13 @@ impl Batch {
                         Err(error) => {
                             state.failed = true;
                             state.lost = was_open && !state.open;
-                            if is_stopped(&error) {
-                                not_run = Some(NOT_RUN_STOPPED);
+                            not_run = Some(if is_stopped(&error) {
+                                NOT_RUN_STOPPED.to_string()
                             } else if state.lost {
-                                not_run = Some(NOT_RUN_ROLLED_BACK);
-                            }
+                                NOT_RUN_ROLLED_BACK.to_string()
+                            } else {
+                                not_run_after_failure(state.open && self.session_id.is_some())
+                            });
                             Err(if state.lost {
                                 format!("{error}. {ROLLED_BACK}")
                             } else {

@@ -21,6 +21,17 @@ use tokio::sync::{mpsc, watch, Mutex, OwnedMutexGuard};
 use crate::drivers::driver_trait::BatchProgressFn;
 use crate::models::BatchStatementResult;
 
+/// The error of the statements after a failed one. They were written for what
+/// it should have done: a `DELETE` after a failed copy must not run.
+pub fn not_run_after_failure(keeps_transaction: bool) -> String {
+    let still_open = if keeps_transaction {
+        ". The transaction is still open: end it with COMMIT or ROLLBACK"
+    } else {
+        ""
+    };
+    format!("Not run: an earlier statement failed{still_open}")
+}
+
 /// Why a run that ends with its transaction open fails when it has no tab.
 pub const NO_TAB_FOR_TRANSACTION: &str = "The transaction was rolled back: it was still open at \
      the end of the run, and nothing here can keep it for the next one. Run BEGIN and COMMIT \

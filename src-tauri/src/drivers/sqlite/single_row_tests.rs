@@ -76,7 +76,10 @@ async fn one_of_several_exact_copies_is_written() {
 
 #[tokio::test]
 async fn rows_a_comparison_would_blur_are_refused() {
-    for values in ["'a'), ('A'", "'a' || char(0) || 'x'), ('a' || char(0) || 'y'"] {
+    for values in [
+        "'a'), ('A'",
+        "'a' || char(0) || 'x'), ('a' || char(0) || 'y'",
+    ] {
         let (params, _file) = database(&format!(
             "CREATE TABLE t (k INTEGER, name TEXT COLLATE NOCASE); \
              INSERT INTO t (name) VALUES ({values}); UPDATE t SET k = 1"

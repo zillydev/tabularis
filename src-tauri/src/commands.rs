@@ -1651,15 +1651,45 @@ pub(crate) async fn read_in_open_transaction(
             None,
         )
         .await?;
-    // With no transaction open (a stale badge) only the savepoint lines fail; the read still runs.
+    let has_savepoint = results.first().is_some_and(|first| first.error.is_none());
+    let is_undone = results.get(2).is_some_and(|undo| undo.error.is_none());
     match results.into_iter().nth(1) {
         Some(BatchStatementResult {
             result: Some(result),
             ..
         }) => Ok(result),
-        Some(BatchStatementResult { error: Some(e), .. }) => Err(e),
+        Some(BatchStatementResult { error: Some(e), .. }) => {
+            // A driver that stops at the failed read leaves the savepoint.
+            if !has_savepoint {
+                // No transaction after all (a stale badge): read outside one.
+                return drv.execute_query(params, query, limit, page, schema).await;
+            }
+            if !is_undone {
+                undo_to_savepoint(drv, params, schema, session_id, "tabularis_read").await;
+            }
+            Err(e)
+        }
         _ => Err("The statement produced no result".to_string()),
     }
+}
+
+/// Undo what ran since `savepoint` and remove it, leaving the rest of the
+/// session's transaction as it is.
+async fn undo_to_savepoint(
+    drv: &dyn crate::drivers::driver_trait::DatabaseDriver,
+    params: &ConnectionParams,
+    schema: Option<&str>,
+    session_id: &str,
+    savepoint: &str,
+) {
+    let undo = [
+        format!("ROLLBACK TO SAVEPOINT {savepoint}"),
+        format!("RELEASE SAVEPOINT {savepoint}"),
+    ];
+    let session = crate::drivers::driver_trait::QuerySession::auto_commit(session_id);
+    let _ = drv
+        .execute_batch_in_session(params, &undo, None, 1, schema, Some(session), None)
+        .await;
 }
 
 /// Run a statement that may write on the connection pinned to `session_id`,
@@ -1701,23 +1731,7 @@ pub(crate) async fn write_in_open_transaction(
         }) => Ok(result),
         Some(BatchStatementResult { error: Some(e), .. }) => {
             // The failed statement left the transaction aborted: undo to the savepoint.
-            let undo = [
-                "ROLLBACK TO SAVEPOINT tabularis_write".to_string(),
-                "RELEASE SAVEPOINT tabularis_write".to_string(),
-            ];
-            let _ = drv
-                .execute_batch_in_session(
-                    params,
-                    &undo,
-                    None,
-                    1,
-                    schema,
-                    Some(crate::drivers::driver_trait::QuerySession::auto_commit(
-                        session_id,
-                    )),
-                    None,
-                )
-                .await;
+            undo_to_savepoint(drv, params, schema, session_id, "tabularis_write").await;
             Err(e)
         }
         _ => Err("The statement produced no result".to_string()),

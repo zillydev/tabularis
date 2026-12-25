@@ -23,8 +23,8 @@ use super::stmt_classify::session_effect;
 use super::{acquire_mysql_conn, force_text_protocol, TextProto};
 use crate::drivers::driver_trait::{BatchProgressFn, QuerySession};
 use crate::drivers::pinned_sessions::{
-    check_pinned_database, only_prepares_session, run_batch_task, PinnedConnection, PinnedSessions,
-    Stop, NO_TAB_FOR_TRANSACTION, SETTING_HAS_NO_EFFECT,
+    check_pinned_database, not_run_after_failure, only_prepares_session, run_batch_task,
+    PinnedConnection, PinnedSessions, Stop, NO_TAB_FOR_TRANSACTION, SETTING_HAS_NO_EFFECT,
 };
 use crate::models::{BatchStatementResult, ConnectionParams, QueryResult};
 
@@ -324,9 +324,9 @@ impl Batch {
         Ok(in_transaction == Some(true))
     }
 
-    /// Run the queries in order on `conn` until Stop. A failed statement is
-    /// reported in its result and does not stop the batch. Returns the
-    /// transaction state after the last one, and how many statements ran.
+    /// Run the queries in order on `conn` until Stop or the first failure,
+    /// after which the rest is reported as not run. Returns the transaction
+    /// state after the last one, and how many statements have a result.
     async fn run_statements(
         &self,
         conn: &mut SessionConn,
@@ -343,6 +343,13 @@ impl Batch {
         let mut ran = 0;
         let mut failed = false;
         for query in &self.queries {
+            if failed {
+                let keeps_transaction = in_transaction == Some(true) && self.session_id.is_some();
+                let not_run = Err(not_run_after_failure(keeps_transaction));
+                let _ = results.send(BatchStatementResult::from_outcome(Instant::now(), not_run));
+                ran += 1;
+                continue;
+            }
             if self.manual_commit {
                 conn.start_manual_commit().await?;
             }

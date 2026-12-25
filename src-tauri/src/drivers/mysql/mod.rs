@@ -2021,11 +2021,9 @@ pub async fn execute_read_only_query(
 /// session-local state (user variables, `LAST_INSERT_ID()`, transactions,
 /// `TEMPORARY TABLE`, `PREPARE`/`EXECUTE`) is preserved across statements.
 ///
-/// Statements run sequentially in input order. A failed statement is
-/// reported in its `BatchStatementResult` slot but does NOT abort the batch
-/// — later statements still run, mirroring MySQL CLI's `--force` behaviour.
-/// When the script uses transactions, MySQL itself will refuse subsequent
-/// statements inside the aborted transaction, surfacing the error.
+/// Statements run sequentially in input order. After a failed statement the
+/// rest is reported as not run, as the MySQL CLI does without `--force`: MySQL
+/// itself would go on inside the transaction, up to its `COMMIT`.
 pub async fn execute_batch(
     params: &ConnectionParams,
     queries: &[String],

@@ -1159,6 +1159,8 @@ Without the capability the host never sends `manual_commit` and refuses Manual c
 
 **Runs.** `execute_query` and `execute_query_batch` carry `"manual_commit": true` next to `session_id` for a tab in Manual commit. Auto-commit requests do not carry the field, so they are unchanged. When no transaction is open on the session, start one before the first statement and keep the connection pinned to the session. A run whose first statement opens a transaction itself (`BEGIN ISOLATION LEVEL SERIALIZABLE`) may start it that way. After a `COMMIT` or `ROLLBACK` typed by the user, the session has no transaction, and the next statement starts a new one.
 
+**Failed statements.** After a statement of an `execute_query_batch` fails, in either mode, do not run the ones after it: report each with an error such as `Not run: an earlier statement failed`. A `DELETE` or a `COMMIT` that follows a failed copy would otherwise lose data.
+
 ```json
 {
   "jsonrpc": "2.0",

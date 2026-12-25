@@ -383,7 +383,7 @@ async fn stop_keeps_the_tab_s_transaction() {
 
 #[tokio::test]
 #[ignore = "requires an explicitly configured disposable local MySQL/MariaDB server with TLS"]
-async fn a_batch_goes_on_after_a_failed_statement() {
+async fn a_batch_stops_at_a_failed_statement_and_keeps_the_transaction() {
     with_fixture(|mut fixture| async move {
         let tab = "manual-batch";
         let queries = [
@@ -405,11 +405,11 @@ async fn a_batch_goes_on_after_a_failed_statement() {
         .unwrap();
 
         let failed: Vec<bool> = results.iter().map(|r| r.error.is_some()).collect();
-        assert_eq!(failed, [false, true, false], "only the duplicate fails");
+        assert_eq!(failed, [false, true, true], "the last one does not run");
         assert!(open, "the batch stays in the tab's transaction");
         assert_eq!(fixture.committed_rows().await, 0);
         tab_session::commit(tab).await.unwrap();
-        assert_eq!(fixture.committed_rows().await, 2);
+        assert_eq!(fixture.committed_rows().await, 1);
         fixture
     })
     .await;

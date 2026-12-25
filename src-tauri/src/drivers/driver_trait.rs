@@ -1037,7 +1037,7 @@ pub trait DatabaseDriver: Send + Sync {
     /// The outer `Result` represents a batch-level setup failure (e.g.
     /// acquiring a connection). Per-statement failures are reported inside
     /// `BatchStatementResult` so earlier successful statements still reach
-    /// the UI.
+    /// the UI. The statements after a failed one do not run, and say so.
     async fn execute_batch(
         &self,
         params: &ConnectionParams,
@@ -1048,9 +1048,15 @@ pub trait DatabaseDriver: Send + Sync {
         on_progress: Option<&BatchProgressFn>,
     ) -> Result<Vec<BatchStatementResult>, String> {
         let mut results = Vec::with_capacity(queries.len());
+        let mut failed = false;
         for (idx, q) in queries.iter().enumerate() {
             let start = std::time::Instant::now();
-            let outcome = self.execute_query(params, q, limit, page, schema).await;
+            let outcome = if failed {
+                Err(super::pinned_sessions::not_run_after_failure(false))
+            } else {
+                self.execute_query(params, q, limit, page, schema).await
+            };
+            failed |= outcome.is_err();
             let res = BatchStatementResult::from_outcome(start, outcome);
             if let Some(cb) = on_progress {
                 cb(idx, &res);

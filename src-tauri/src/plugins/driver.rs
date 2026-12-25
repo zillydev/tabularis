@@ -17,6 +17,7 @@ use crate::drivers::driver_trait::{
     MANUAL_COMMIT_UNSUPPORTED,
 };
 use crate::drivers::driver_trait::{CopyInsertOutcome, CopyRows};
+use crate::drivers::pinned_sessions::not_run_after_failure;
 use crate::models::{
     AiSchemaContext, BatchStatementResult, ColumnDefinition, ConnectionParams, DataTypeInfo,
     DatabaseSelection, DbPrivilegeCatalog, DbUserInfo, ExplainQueryOutput, ForeignKey, Index,
@@ -1485,9 +1486,15 @@ impl DatabaseDriver for RpcDriver {
             }
             Err(e) if is_method_not_found(&e) => {
                 let mut results = Vec::with_capacity(queries.len());
+                let mut failed = false;
                 for (idx, q) in queries.iter().enumerate() {
                     let start = std::time::Instant::now();
-                    let outcome = self.execute_query(params, q, limit, page, schema).await;
+                    let outcome = if failed {
+                        Err(not_run_after_failure(false))
+                    } else {
+                        self.execute_query(params, q, limit, page, schema).await
+                    };
+                    failed |= outcome.is_err();
                     let result = BatchStatementResult::from_outcome(start, outcome);
                     if let Some(cb) = on_progress {
                         cb(idx, &result);

@@ -213,6 +213,35 @@ async fn a_script_without_a_tab_leaves_no_transaction_in_the_pool() {
     assert_eq!(db.committed_rows().await, 9);
 }
 
+#[tokio::test]
+async fn a_failed_statement_stops_the_script_before_its_commit() {
+    let mut db = Fixture::new().await;
+    let script = [
+        "BEGIN",
+        "INSERT INTO archive SELECT * FROM items",
+        "DELETE FROM items",
+        "COMMIT",
+    ];
+    let tab = tab();
+    let (errors, open) = db.script(Some(&tab), &script).await;
+    assert!(errors[1].as_deref().unwrap().contains("no such table"));
+    assert_eq!(
+        errors[2..],
+        [
+            Some(not_run_after_failure(true)),
+            Some(not_run_after_failure(true))
+        ]
+    );
+    assert!(open, "the tab decides how it ends");
+    rollback(&tab).await.unwrap();
+
+    let (errors, _) = db.script(None, &script).await;
+    assert_eq!(errors[3], Some(not_run_after_failure(false)));
+    let (errors, _) = db.script(Some(&tab), &script[1..3]).await;
+    assert!(errors.iter().all(Option::is_some));
+    assert_eq!(db.committed_rows().await, 3);
+}
+
 /// A setting left behind would change what later grid saves do.
 #[tokio::test]
 async fn a_pragma_lasts_for_its_run_and_is_refused_on_its_own() {
