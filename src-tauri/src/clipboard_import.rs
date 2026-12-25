@@ -43,15 +43,25 @@ pub struct ClipboardImportResult {
     pub table_created: bool,
 }
 
-/// Quotes a string literal in the driver's declared literal style. A driver
-/// whose `sql_syntax` declares `string_escape: "backslash"` (no doubled-quote
-/// escape, no raw newlines in a literal) gets backslash escapes; every other
-/// driver, MySQL included, doubles the quote as before.
-fn escape_sql_string(s: &str, style: LiteralStyle) -> String {
-    if style == LiteralStyle::Backslash {
-        return quote_string_literal(s, style);
+/// How the driver's server reads string literals. MySQL takes a backslash as
+/// text when its `sql_mode` says so.
+async fn literal_style(
+    drv: &dyn DatabaseDriver,
+    params: &crate::models::ConnectionParams,
+    schema: Option<&str>,
+) -> Result<LiteralStyle, String> {
+    let style = SqlSyntax::resolve(&drv.manifest().capabilities).string_escape;
+    if style != LiteralStyle::Mysql || !drv.manifest().is_builtin {
+        return Ok(style);
     }
-    format!("'{}'", s.replace('\'', "''"))
+    let modes = drv
+        .execute_query(params, "SELECT @@sql_mode", None, 1, schema)
+        .await?;
+    let mode = modes.rows.first().and_then(|row| row.first()?.as_str());
+    Ok(match mode {
+        Some(mode) if mode.contains("NO_BACKSLASH_ESCAPES") => LiteralStyle::Standard,
+        _ => style,
+    })
 }
 
 /// The SQL literal for a value the clipboard parser accepts as a boolean.
@@ -223,7 +233,7 @@ fn cell_literal(
     }
     match boolean_literal(value, boolean_style) {
         Some(literal) if takes_boolean => literal.to_string(),
-        _ => escape_sql_string(value, literal_style),
+        _ => quote_string_literal(value, literal_style),
     }
 }
 
@@ -656,7 +666,7 @@ async fn insert_rows(
         }
     };
     let boolean_style = syntax.boolean_literals.unwrap_or(BooleanLiterals::Keywords);
-    let literal_style = syntax.string_escape;
+    let literal_style = literal_style(drv, params, schema_ref).await?;
     const BATCH_SIZE: usize = 500;
     if req.row_mode != RowMode::Insert {
         let literals: Vec<Vec<String>> = req
@@ -685,7 +695,8 @@ async fn insert_rows(
 
     // All or nothing in a table that has rows already: importing again after
     // a failure would insert the first batches twice.
-    let atomic = !table_created && req.rows.len() > BATCH_SIZE && transaction_dialect(drv).is_some();
+    let atomic =
+        !table_created && req.rows.len() > BATCH_SIZE && transaction_dialect(drv).is_some();
     if atomic {
         let batches: Vec<String> = req.rows.chunks(BATCH_SIZE).map(insert_batch).collect();
         drv.execute_in_transaction(params, &batches, schema_ref)

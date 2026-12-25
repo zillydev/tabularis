@@ -367,6 +367,33 @@ async fn a_replaced_table_is_never_missing() {
 
 #[tokio::test]
 #[ignore = "requires a disposable MySQL/MariaDB server"]
+async fn pasted_backslashes_are_text() {
+    with_database("CREATE TABLE paths (p TEXT)", |params| async move {
+        let (runtime, _dir) = saved_connection(&params).await;
+        let request = serde_json::from_value(json!({
+            "connection_id": "mysql", "table_name": "paths", "schema": null,
+            "columns": [{"name": "p", "data_type": "TEXT", "is_nullable": true,
+                "is_pk": false, "is_auto_increment": false, "default_value": null}],
+            "rows": [["C:\\temp\\new"], ["it's\\"]], "create_table": false, "if_exists": "append"
+        }));
+        import_with_runtime(&runtime, None, request.unwrap())
+            .await
+            .unwrap();
+        assert_eq!(
+            rows(&params, "SELECT p FROM paths").await,
+            [["C:\\temp\\new"], ["it's\\"]]
+        );
+        let params = ConnectionParams {
+            connection_id: Some("mysql".to_string()),
+            ..params
+        };
+        close_pool(&params).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable MySQL/MariaDB server"]
 async fn a_restored_backup_holds_every_value_and_trigger() {
     let schema = "CREATE TABLE posts (id INT PRIMARY KEY, body LONGBLOB, note TEXT, \
          price DECIMAL(30,10), at DATETIME(6), flags BIT(9), \

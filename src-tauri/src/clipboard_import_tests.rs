@@ -270,21 +270,20 @@ fn string_literals_follow_the_resolved_literal_style() {
     let style_of = |caps: &DriverCapabilities| SqlSyntax::resolve(caps).string_escape;
     let mysql = crate::drivers::mysql::MysqlDriver::new();
     let sqlite = crate::drivers::sqlite::SqliteDriver::new();
-    // Built-in drivers keep the doubled quote, MySQL included.
-    for caps in [
-        DriverCapabilities::default(),
-        sqlite.manifest().capabilities.clone(),
-        mysql.manifest().capabilities.clone(),
+    for (caps, literal) in [
+        (DriverCapabilities::default(), "'O''Brien \\ a\nb'"),
+        (sqlite.manifest().capabilities.clone(), "'O''Brien \\ a\nb'"),
+        (
+            mysql.manifest().capabilities.clone(),
+            "'O''Brien \\\\ a\nb'",
+        ),
     ] {
-        assert_eq!(
-            escape_sql_string(value, style_of(&caps)),
-            "'O''Brien \\ a\nb'"
-        );
+        assert_eq!(quote_string_literal(value, style_of(&caps)), literal);
     }
     let googlesql = crate::drivers::sql_syntax_tests::googlesql_capabilities();
     assert_eq!(style_of(&googlesql), LiteralStyle::Backslash);
     assert_eq!(
-        escape_sql_string(value, style_of(&googlesql)),
+        quote_string_literal(value, style_of(&googlesql)),
         "'O\\'Brien \\\\ a\\nb'"
     );
     let row = vec![Some("it's".to_string()), None];
