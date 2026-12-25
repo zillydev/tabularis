@@ -603,6 +603,15 @@ describe('isReadOnlyQuery', () => {
         expect(isReadOnlyQuery('')).toBe(true);
     });
 
+    it.each([
+        'WITH x AS (WITH y AS (SELECT 1) DELETE FROM t RETURNING *) SELECT * FROM x',
+        "SELECT $$'$$; DELETE FROM t WHERE id < 9; SELECT $$'$$",
+    ])('flags a write hidden in a read: %s', (sql) => {
+        expect(isReadOnlyQuery(sql, 'postgres')).toBe(false);
+        expect(isReadOnlyQuery(sql, {sql_dialect: 'postgres'})).toBe(false);
+        expect(isReadOnlyQuery(sql)).toBe(false);
+    });
+
     it('flags writes and DDL', () => {
         expect(isReadOnlyQuery('INSERT INTO t VALUES (1)')).toBe(false);
         expect(isReadOnlyQuery('UPDATE t SET a = 1 WHERE id = 2')).toBe(false);

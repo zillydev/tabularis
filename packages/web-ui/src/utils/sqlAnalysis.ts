@@ -1,5 +1,7 @@
 // SQL Analysis Utilities - Pure logic functions for parsing and analyzing SQL
 
+import {maskNonCode} from './queryParameters';
+import type {DialectInput} from './sqlSplitter';
 import {leadingKeyword} from './sqlSplitter/classify';
 import {resolveSqlSyntax, type SqlSyntax} from './sqlSyntax';
 import type {DriverCapabilities} from '@/types/plugins';
@@ -688,10 +690,21 @@ const everyStatementReadOnly = (cleaned: string): boolean =>
             return !/\bINTO\b/i.test(s);
         });
 
+function toDialectInput(dialect: SqlAnalysisDialect): DialectInput | undefined {
+    if (!dialect) return undefined;
+    if (typeof dialect === 'string') return dialect.trim().toLowerCase();
+    return 'options' in dialect ? dialect : resolveSqlSyntax(dialect);
+}
+
+/** Finds writes the profiles above miss: after a dollar-quoted text, or nested in a CTE. */
+function hidesWrite(sql: string, dialect: DialectInput = 'postgres'): boolean {
+    return /[();]\s*(?:delete\s+from|update\b[^;]*\bset)\b/i.test(maskNonCode(sql, dialect));
+}
+
 export const isReadOnlyQuery = (sql: string, dialectOrCapabilities?: SqlAnalysisDialect): boolean =>
     lexProfilesForDialect(dialectOrCapabilities, true).every((opts) =>
         everyStatementReadOnly(stripCommentsAndLiterals(sql, opts)),
-    );
+    ) && !hidesWrite(sql, toDialectInput(dialectOrCapabilities));
 
 // Optimized statement extractor - avoid full text scan when possible
 export const getCurrentStatement = (

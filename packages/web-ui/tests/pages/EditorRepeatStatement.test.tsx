@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
     grid: {} as {onCopyAllRows: () => Promise<void>},
     handlers: new Map<string, Set<(payload: unknown) => void>>(),
     showToast: vi.fn(),
+    askProduction: vi.fn(async () => true),
     openRoute: vi.fn(async (_request: {route: string}) => {}),
     drivers: {allDrivers: [], installedPlugins: []},
     settings: {settings: {resultPageSize: 1}},
@@ -153,7 +154,7 @@ async function openEditor(query: string) {
         <MemoryRouter>
             <TabularisClientContext.Provider value={client as never}>
                 <DatabaseContext.Provider value={database}>
-                    <ProductionGuardContext.Provider value={(async () => true) as never}>
+                    <ProductionGuardContext.Provider value={mocks.askProduction as never}>
                         <EditorProvider>
                             <Capture />
                             {isShown && <Editor />}
@@ -326,6 +327,25 @@ describe('Editor results of a script', () => {
         await send({type: 'page-change', entryId: write.id, page: 2});
         expect(sent()).toEqual([]);
         expect(toasts()).toEqual(['editor.notRepeated']);
+    });
+
+    it('asks before Re-run repeats a write on production', async () => {
+        const [connection] = database.connections;
+        connection.environment = 'production';
+        const editor = await script([READ, WRITE]);
+        const [, write] = editor.tab().results!;
+        const send = await detachedWindow();
+        vi.mocked(invoke).mockClear();
+        mocks.askProduction.mockClear();
+
+        mocks.askProduction.mockResolvedValueOnce(false);
+        await send({type: 'rerun-entry', entryId: write.id});
+        expect(mocks.askProduction).toHaveBeenCalledOnce();
+        expect(sent()).toEqual([]);
+
+        await send({type: 'rerun-entry', entryId: write.id});
+        expect(sent()).toEqual([WRITE]);
+        delete connection.environment;
     });
 
     it('changes only its own result when it arrives after the editor was left', async () => {

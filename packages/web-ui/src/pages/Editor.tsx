@@ -3137,6 +3137,20 @@ export const Editor = ({commandScopeId}: EditorProps) => {
         [mayRepeat, runResultEntryPage],
     );
 
+    const rerunResultEntry = useCallback(
+        async (entryId: string, tabIdArg?: string) => {
+            const tabId = tabIdArg ?? activeTabIdRef.current;
+            if (!tabId) return;
+            const entry = tabsRef.current
+                .find((t) => t.id === tabId)
+                ?.results?.find((r) => r.id === entryId);
+            if (!entry) return;
+            if (!entry.snapshot && !(await guardQueryExecution([entry.query]))) return;
+            return runResultEntryPage(entryId, 1, tabId);
+        },
+        [guardQueryExecution, runResultEntryPage],
+    );
+
     const handlePageSizeChange = useCallback(
         (newSize: number) => {
             const targetTabId = activeTabIdRef.current;
@@ -3544,7 +3558,7 @@ export const Editor = ({commandScopeId}: EditorProps) => {
             return {
                 onRunQueryPage: (page) => runQuery(undefined, page, tabId),
                 onPageChange: (entryId, page) => pageResultEntry(entryId, page, tabId),
-                onRerunEntry: (entryId) => runResultEntryPage(entryId, 1, tabId),
+                onRerunEntry: (entryId) => rerunResultEntry(entryId, tabId),
                 onLoadCount: () => loadCount(tabId),
                 onCopyAllRows: () => sendCopyResult(fetchTabAllRows(tabId)),
                 onCopyEntryAllRows: (entryId) => sendCopyResult(fetchEntryAllRows(entryId, tabId)),
@@ -3658,7 +3672,7 @@ export const Editor = ({commandScopeId}: EditorProps) => {
         csvIncludeHeaders,
         runQuery,
         pageResultEntry,
-        runResultEntryPage,
+        rerunResultEntry,
         loadCount,
         fetchTabAllRows,
         fetchEntryAllRows,
@@ -8357,7 +8371,7 @@ export const Editor = ({commandScopeId}: EditorProps) => {
                                 onSelectResult={(entryId) =>
                                     updateTab(activeTab.id, {activeResultId: entryId})
                                 }
-                                onRerunEntry={(entryId) => runResultEntryPage(entryId, 1)}
+                                onRerunEntry={rerunResultEntry}
                                 onPageChange={pageResultEntry}
                                 onCopyAllRows={(entryId) => copyAllRows(fetchEntryAllRows(entryId))}
                                 onCloseEntry={(entryId) => {
