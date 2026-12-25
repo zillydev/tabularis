@@ -4,6 +4,7 @@ use std::ops::Range;
 
 use once_cell::sync::Lazy;
 
+use crate::application::curly_quotes::straighten_delimiters;
 use crate::drivers::driver_trait::SqlDialect;
 use crate::table_sql::{Scanner, SqlScanRules};
 
@@ -20,6 +21,8 @@ static READINGS: Lazy<[SqlScanRules; 2]> =
 /// statement about an account every string is taken out, except the `'name'`
 /// and `'host'` of a MySQL account.
 pub fn without_passwords(sql: &str, error: Option<&str>) -> (String, Option<String>) {
+    // The statement runs with straight quotes, so a curly-quoted password is one too.
+    let sql = &straighten_delimiters(sql);
     let code = with_executable_comments(sql);
     let mut secrets: Vec<Range<usize>> = READINGS
         .iter()
@@ -263,6 +266,33 @@ mod tests {
     }
 
     #[test]
+    fn a_curly_quoted_password_is_taken_out() {
+        for (sql, masked) in [
+            (
+                "ALTER USER demo IDENTIFIED BY ‘example-password’",
+                "ALTER USER demo IDENTIFIED BY <password removed>",
+            ),
+            (
+                "CREATE USER ‘demo’@‘%’ IDENTIFIED BY ‘example-password’",
+                "CREATE USER 'demo'@'%' IDENTIFIED BY <password removed>",
+            ),
+            (
+                "CREATE USER demo IDENTIFIED BY “example-password”; SELECT 'It’s kept'",
+                "CREATE USER demo IDENTIFIED BY <password removed>; SELECT 'It’s kept'",
+            ),
+            (
+                "ALTER USER demo IDENTIFIED BY ‘never closed",
+                "ALTER USER demo IDENTIFIED BY <password removed>",
+            ),
+        ] {
+            assert_eq!(mask(sql), masked);
+        }
+        let sql = "ALTER USER demo IDENTIFIED BY ‘example-password’ oops";
+        let error = without_passwords(sql, Some("near 'example-password' oops'")).1;
+        assert!(!error.unwrap().contains("example"));
+    }
+
+    #[test]
     fn other_statements_stay_as_typed() {
         for sql in [
             "SELECT * FROM users WHERE password = 'x'",
@@ -279,6 +309,7 @@ mod tests {
             "SELECT 'https://example.com/a?b=c:d@e'",
             "SET NAMES 'utf8mb4'",
             "SELECT 'never closed",
+            "INSERT INTO posts (body) VALUES ('It’s fine')",
         ] {
             assert_eq!(mask(sql), sql);
         }

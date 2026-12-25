@@ -6,7 +6,7 @@
 /// Whether a backslash escapes a quote and whether `#` starts a comment
 /// depends on the dialect, so a quote is replaced only when it is outside of
 /// text under every reading.
-pub(super) fn straighten_delimiters(sql: &str) -> String {
+pub(crate) fn straighten_delimiters(sql: &str) -> String {
     if !sql.contains(['\u{2018}', '\u{2019}', '\u{201C}', '\u{201D}']) {
         return sql.to_string();
     }
