@@ -389,6 +389,7 @@ pub(crate) async fn handle_connection_failure<R: tauri::Runtime>(
     // Unregister first to prevent further pings.
     unregister_connection(connection_id).await;
     close_connection_resources(app, connection_id).await;
+    crate::application::desktop_windows::forget_connection(connection_id);
 
     // Notify frontend.
     let payload = serde_json::json!({

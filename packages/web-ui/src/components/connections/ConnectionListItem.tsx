@@ -56,7 +56,7 @@ export const ConnectionListItem = ({
     onToggleSelect,
 }: ConnectionListItemProps) => {
     const {t} = useTranslation();
-    const {activeConnectionId, isConnectionOpenAnywhere} = useDatabase();
+    const {activeConnectionId, isConnectionOpen, isConnectionOpenAnywhere} = useDatabase();
 
     // Reflect connection status across all windows (open here or in another window).
     const isOpen = isConnectionOpenAnywhere(conn.id);
@@ -135,7 +135,7 @@ export const ConnectionListItem = ({
             <div className="flex items-center gap-0.5 shrink-0 pl-1 border-l border-default/50">
                 <ActionButtons
                     conn={conn}
-                    isOpen={isOpen}
+                    isOpen={isConnectionOpen(conn.id)}
                     isDriverEnabled={isDriverEnabled}
                     onConnect={onConnect}
                     onDisconnect={onDisconnect}

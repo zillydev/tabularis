@@ -1,9 +1,10 @@
+use crate::application::desktop_windows;
 #[cfg(feature = "desktop")]
-use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder, Window};
 use urlencoding::encode;
 
-/// Window label for a connection opened in its own window. One window per
-/// connection id, so re-invoking just focuses the existing one.
+/// Window label for a connection opened in its own window. A window that does
+/// not have the connection open focuses the existing one.
 pub fn window_label(connection_id: &str) -> String {
     // Window labels only allow alphanumerics plus `-`, `/`, `:`, `_`, `.`.
     // Connection ids are UUID-like but sanitize defensively so any id is safe.
@@ -30,20 +31,26 @@ pub fn connection_route(connection_id: &str) -> String {
 /// Open (or focus) a standalone window bound to a specific connection. The new
 /// window loads the shared connections route with a `connect` query parameter,
 /// which the frontend reads on startup to auto-connect and jump to the editor.
+/// A connection open in the calling window moves to the new one with its tabs.
 #[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn open_connection_window(
     app: AppHandle,
+    caller: Window,
     connection_id: String,
     title: Option<String>,
 ) -> Result<(), String> {
-    let label = window_label(&connection_id);
+    let mut label = window_label(&connection_id);
 
-    // If a window for this connection already exists, just bring it to the front.
     if let Some(window) = app.get_webview_window(&label) {
-        let _ = window.unminimize();
-        let _ = window.set_focus();
-        return Ok(());
+        if desktop_windows::is_open_in(&connection_id, caller.label()) {
+            // The caller lets go of its tabs, so they need a window of their own.
+            label = format!("{}-{}", label, ulid::Ulid::new());
+        } else {
+            let _ = window.unminimize();
+            let _ = window.set_focus();
+            return Ok(());
+        }
     }
 
     let window_title = match title {
@@ -53,7 +60,9 @@ pub async fn open_connection_window(
 
     let url = connection_route(&connection_id);
 
-    let window = WebviewWindowBuilder::new(&app, &label, WebviewUrl::App(url.into()))
+    // Before the window exists, so it cannot ask for its tabs too early.
+    desktop_windows::transfer(&connection_id, caller.label(), &label);
+    let built = WebviewWindowBuilder::new(&app, &label, WebviewUrl::App(url.into()))
         .title(&window_title)
         .inner_size(1280.0, 800.0)
         .min_inner_size(800.0, 500.0)
@@ -63,40 +72,10 @@ pub async fn open_connection_window(
         // The native drag-drop handler swallows DOM drag events (sidebar
         // reorder, split panel moves), see dragDropEnabled in tauri.conf.json
         .disable_drag_drop_handler()
-        .build()
-        .map_err(|e| format!("Failed to create connection window: {}", e))?;
-
-    // A dedicated connection window owns its connection: when it closes, tear
-    // down the backend pool so the connection doesn't leak. The main window no
-    // longer references this connection (it was detached on the frontend), so
-    // closing the pool here is safe.
-    let close_app = app.clone();
-    let close_connection_id = connection_id.clone();
-    window.on_window_event(move |event| {
-        if let WindowEvent::CloseRequested { .. } = event {
-            let app = close_app.clone();
-            let connection_id = close_connection_id.clone();
-            crate::async_rt::spawn(async move {
-                let label = window_label(&connection_id);
-                if let Some(runtime) = app.try_state::<crate::runtime::RuntimeContext>() {
-                    crate::application::read_only::revoke_desktop_window(runtime.inner(), &label)
-                        .await;
-                }
-                if let Err(e) = crate::transport::desktop::commands::disconnect_connection(
-                    app,
-                    connection_id.clone(),
-                )
-                .await
-                {
-                    log::warn!(
-                        "Failed to disconnect '{}' on connection window close: {}",
-                        connection_id,
-                        e
-                    );
-                }
-            });
-        }
-    });
-
+        .build();
+    if let Err(e) = built {
+        desktop_windows::transfer(&connection_id, &label, caller.label());
+        return Err(format!("Failed to create connection window: {}", e));
+    }
     Ok(())
 }

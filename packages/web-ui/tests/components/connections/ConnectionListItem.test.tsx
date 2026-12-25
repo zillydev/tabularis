@@ -14,6 +14,7 @@ vi.mock('@/hooks/usePluginRegistry', () => ({usePluginRegistry: vi.fn()}));
 vi.mock('@/hooks/useDatabase', () => ({
     useDatabase: () => ({
         activeConnectionId: 'one',
+        isConnectionOpen: (id: string) => id === 'one',
         isConnectionOpenAnywhere: (id: string) => id === 'one',
     }),
 }));

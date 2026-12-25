@@ -1,27 +1,32 @@
+use crate::application::desktop_windows;
 use crate::preferences::*;
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Manager, Window};
 
 #[tauri::command]
 pub async fn save_editor_preferences(
     app: AppHandle,
+    window: Window,
     connection_id: String,
     preferences: EditorPreferences,
 ) -> Result<(), String> {
-    crate::application::persistence::save_editor_preferences_for_desktop(
+    desktop_windows::save_tabs(
         &app.state::<crate::runtime::RuntimeContext>(),
         &connection_id,
-        &preferences,
+        window.label(),
+        preferences,
     )
 }
 
 #[tauri::command]
 pub async fn load_editor_preferences(
     app: AppHandle,
+    window: Window,
     connection_id: String,
 ) -> Result<Option<EditorPreferences>, String> {
-    crate::application::persistence::load_editor_preferences_for_desktop(
+    desktop_windows::load_tabs(
         &app.state::<crate::runtime::RuntimeContext>(),
         &connection_id,
+        window.label(),
     )
 }
 

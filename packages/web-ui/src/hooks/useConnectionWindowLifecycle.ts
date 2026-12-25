@@ -10,7 +10,7 @@ import {usePlatformCapabilities} from './usePlatformCapabilities';
  */
 export function useConnectionWindowLifecycle() {
     const platform = usePlatformCapabilities();
-    const {globallyOpenConnectionIds} = useDatabase();
+    const {globallyOpenConnectionIds, openConnectionIds} = useDatabase();
 
     // The connection id this window was launched to show. Captured on first
     // render (before the app navigates away and strips the `?connect=` param).
@@ -29,12 +29,14 @@ export function useConnectionWindowLifecycle() {
         const boundId = boundIdRef.current;
         if (!boundId) return;
 
-        if (globallyOpenConnectionIds.includes(boundId)) {
+        // Another window may still have the connection after this one closed it.
+        const isOpenHere = openConnectionIds.includes(boundId);
+        if (isOpenHere && globallyOpenConnectionIds.includes(boundId)) {
             hasBeenOpenRef.current = true;
             return;
         }
         if (hasBeenOpenRef.current) {
             void platform.closeRoute();
         }
-    }, [globallyOpenConnectionIds, platform]);
+    }, [globallyOpenConnectionIds, openConnectionIds, platform]);
 }

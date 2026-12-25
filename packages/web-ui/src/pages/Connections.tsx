@@ -1,3 +1,4 @@
+import type {DisconnectScope} from '@/api/contract';
 import {restoreSession} from '@/utils/restoreSession';
 import {
     lazy,
@@ -553,8 +554,10 @@ export const Connections = () => {
     // about its Manual commit transactions. False when the user keeps them.
     const closeBeforeChange = async (id: string): Promise<boolean> => {
         if (!isConnectionOpenAnywhere(id)) return true;
-        if (!(await confirmDisconnect(id))) return false;
-        await disconnect(id);
+        const scope: DisconnectScope =
+            platform.negotiation.environment === 'tauri' ? {allWindows: true} : {};
+        if (!(await confirmDisconnect(id, scope))) return false;
+        await disconnect(id, scope);
         return true;
     };
 
@@ -648,8 +651,8 @@ export const Connections = () => {
             navigate(buildEditorRoute(conn.id));
             return;
         }
-        // Open in another window: focus that window instead of opening a duplicate.
-        if (isConnectionOpenAnywhere(conn.id)) {
+        // Desktop windows each keep their own tabs of a connection; browser pages of one session do not.
+        if (platform.negotiation.environment !== 'tauri' && isConnectionOpenAnywhere(conn.id)) {
             await openConnectionInNewWindow(conn.id, conn.name);
             return;
         }

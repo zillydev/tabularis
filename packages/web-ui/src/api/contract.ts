@@ -359,6 +359,11 @@ interface ConnectionIdRequest {
     connectionId: string;
 }
 
+export interface DisconnectScope {
+    /** Desktop only: every window, not just the calling one. */
+    allWindows?: true;
+}
+
 export interface WriteUnlockStatus {
     active: boolean;
     held_for_transaction: boolean;
@@ -1179,7 +1184,11 @@ export interface CommandMap {
     test_connection: CommandDefinition<{request: TestConnectionRequest}, string, 'database'>;
     open_saved_connection: CommandDefinition<ConnectionIdRequest, string, 'database'>;
     respond_iam_mfa_prompt: CommandDefinition<{id: number; code: string | null}, void, 'sensitive'>;
-    disconnect_connection: CommandDefinition<ConnectionIdRequest, void, 'database'>;
+    disconnect_connection: CommandDefinition<
+        ConnectionIdRequest & DisconnectScope,
+        void,
+        'database'
+    >;
 
     export_connections_file: CommandDefinition<
         {
@@ -1537,7 +1546,7 @@ export interface CommandMap {
     cancel_transactional_batch: CommandDefinition<CancelQueryRequest, void, 'database'>;
     get_server_now: CommandDefinition<ConnectionIdRequest, string, 'database'>;
     get_open_transactions: CommandDefinition<
-        ConnectionIdRequest,
+        ConnectionIdRequest & DisconnectScope,
         TabTransactionStateEvent[],
         'database'
     >;

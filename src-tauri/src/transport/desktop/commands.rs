@@ -1808,10 +1808,19 @@ pub(crate) async fn release_connection_sessions<R: Runtime>(
 
 #[tauri::command]
 pub async fn release_query_session<R: Runtime>(
+    window: Window<R>,
     app: AppHandle<R>,
     connection_id: String,
     session_id: String,
 ) -> Result<(), String> {
+    // A tab that moved to another window leaves this one's list, but keeps its transaction.
+    if crate::application::desktop_windows::is_tab_elsewhere(
+        &connection_id,
+        window.label(),
+        &session_id,
+    ) {
+        return Ok(());
+    }
     crate::application::query_sessions::release(
         &app.state::<crate::runtime::RuntimeContext>(),
         None,
@@ -1826,9 +1835,15 @@ pub async fn release_query_session<R: Runtime>(
 /// `session-transaction-state` events.
 #[tauri::command]
 pub fn get_open_transactions(
+    window: Window,
     connection_id: String,
+    all_windows: Option<bool>,
 ) -> Vec<crate::application::query_sessions::OpenTransaction> {
-    crate::application::query_sessions::open_transactions(None, &connection_id)
+    crate::application::desktop_windows::open_transactions(
+        &connection_id,
+        window.label(),
+        all_windows.unwrap_or(false),
+    )
 }
 
 /// Commits the transaction an editor tab holds in Manual commit mode.
@@ -2751,7 +2766,12 @@ pub async fn apply_db_user_privileges<R: Runtime>(
 
 /// Register a connection as active for health-check pinging.
 #[tauri::command]
-pub async fn register_active_connection<R: Runtime>(app: AppHandle<R>, connection_id: String) {
+pub async fn register_active_connection<R: Runtime>(
+    window: Window<R>,
+    app: AppHandle<R>,
+    connection_id: String,
+) {
+    crate::application::desktop_windows::register(&connection_id, window.label());
     crate::application::connections::register_active_connection(
         &app.state::<crate::runtime::RuntimeContext>(),
         None,
@@ -2761,17 +2781,20 @@ pub async fn register_active_connection<R: Runtime>(app: AppHandle<R>, connectio
     .await;
 }
 
-/// Disconnect from a database connection by closing all of its connection pools
+/// Disconnect the calling window, or all of them, from a database connection.
+/// The last window closes its pools.
 #[tauri::command]
 pub async fn disconnect_connection<R: Runtime>(
+    window: Window<R>,
     app: AppHandle<R>,
     connection_id: String,
+    all_windows: Option<bool>,
 ) -> Result<(), String> {
-    crate::application::connections::disconnect_connection(
+    crate::application::desktop_windows::disconnect(
         &app.state::<crate::runtime::RuntimeContext>(),
-        None,
-        None,
         &connection_id,
+        window.label(),
+        all_windows.unwrap_or(false),
     )
     .await
 }

@@ -8,6 +8,8 @@ import type {PluginManifest} from '@/types/plugins';
 
 const mocks = vi.hoisted(() => ({
     connect: vi.fn(),
+    disconnect: vi.fn(),
+    openElsewhere: [] as string[],
     connectionGroups: [] as ConnectionGroup[],
     moveGroupToParent: vi.fn(),
     reorderGroups: vi.fn(),
@@ -63,9 +65,9 @@ vi.mock('react-router-dom', async (importOriginal) => ({
 vi.mock('@/hooks/useDatabase', () => ({
     useDatabase: () => ({
         connect: mocks.connect,
-        disconnect: vi.fn(),
+        disconnect: mocks.disconnect,
         isConnectionOpen: () => false,
-        isConnectionOpenAnywhere: () => false,
+        isConnectionOpenAnywhere: (id: string) => mocks.openElsewhere.includes(id),
         switchConnection: vi.fn(),
         connectionGroups: mocks.connectionGroups,
         createGroupPath: vi.fn(),
@@ -539,6 +541,63 @@ describe('Connections delete', () => {
         fireEvent.click(screen.getByText('confirm-modal-confirm'));
 
         expect(await screen.findByText(/connections\.failDelete/)).toBeInTheDocument();
+    });
+});
+
+describe('Connections open in another window', () => {
+    beforeEach(() => {
+        vi.clearAllMocks();
+        mocks.settings.autoConnectLastConnection = false;
+        mocks.isSettingsLoading = false;
+        mocks.connections = [sqliteConnection as SavedConnection];
+        mocks.openElsewhere = ['sqlite-1'];
+        mocks.drivers = [{id: 'sqlite', name: 'SQLite', capabilities: {}} as PluginManifest];
+        mocks.connect.mockResolvedValue(undefined);
+    });
+
+    afterEach(() => {
+        mocks.openElsewhere = [];
+        mocks.drivers = [];
+        platformMock.negotiation.environment = 'tauri';
+        vi.mocked(invoke).mockReset();
+    });
+
+    const open = () => {
+        render(<Connections />);
+        fireEvent.doubleClick(document.querySelector('[data-connection-id="sqlite-1"]')!);
+    };
+
+    it('opens the connection in this window too', async () => {
+        open();
+        await waitFor(() => expect(mocks.connect).toHaveBeenCalledWith('sqlite-1'));
+        expect(mocks.openConnectionInNewWindow).not.toHaveBeenCalled();
+    });
+
+    it('switches to the other page in a browser', async () => {
+        platformMock.negotiation.environment = 'browser';
+        open();
+        await waitFor(() => expect(mocks.openConnectionInNewWindow).toHaveBeenCalled());
+        expect(mocks.connect).not.toHaveBeenCalled();
+    });
+
+    it('closes the connection in every window before deleting it', async () => {
+        const calls: unknown[] = [];
+        mocks.disconnect.mockImplementation(async (...args) => calls.push(args));
+        vi.mocked(invoke).mockImplementation(async (cmd: string) => {
+            if (cmd === 'delete_connection') calls.push('delete');
+        });
+        render(<Connections />);
+
+        fireEvent.click(screen.getAllByTitle('connections.delete')[0]);
+        fireEvent.click(screen.getByText('confirm-modal-confirm'));
+
+        await waitFor(() => expect(calls).toEqual([['sqlite-1', {allWindows: true}], 'delete']));
+    });
+
+    it('offers to connect, not to disconnect the other window', () => {
+        render(<Connections />);
+        expect(screen.getAllByTitle('connections.connect').length).toBeGreaterThan(0);
+        expect(screen.queryByTitle('connections.disconnect')).toBeNull();
     });
 });
 

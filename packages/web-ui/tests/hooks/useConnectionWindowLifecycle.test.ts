@@ -4,13 +4,14 @@ import {useConnectionWindowLifecycle} from '@/hooks/useConnectionWindowLifecycle
 
 const closeMock = vi.fn();
 let globallyOpen: string[] = [];
+let openHere: string[] = [];
 
 vi.mock('@/hooks/usePlatformCapabilities', () => ({
     usePlatformCapabilities: () => ({closeRoute: closeMock}),
 }));
 
 vi.mock('@/hooks/useDatabase', () => ({
-    useDatabase: () => ({globallyOpenConnectionIds: globallyOpen}),
+    useDatabase: () => ({globallyOpenConnectionIds: globallyOpen, openConnectionIds: openHere}),
 }));
 
 const setUrl = (search: string) => {
@@ -21,7 +22,18 @@ describe('useConnectionWindowLifecycle', () => {
     beforeEach(() => {
         closeMock.mockReset();
         globallyOpen = [];
+        openHere = ['conn-1'];
         setUrl('/');
+    });
+
+    it('closes a dedicated window that disconnects while another window stays connected', () => {
+        setUrl('/connections?connect=conn-1&standalone=connection');
+        globallyOpen = ['conn-1'];
+        const {rerender} = renderHook(() => useConnectionWindowLifecycle());
+
+        openHere = [];
+        rerender();
+        expect(closeMock).toHaveBeenCalledTimes(1);
     });
 
     it('never closes the main window', () => {

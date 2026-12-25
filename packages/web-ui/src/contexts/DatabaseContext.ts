@@ -1,4 +1,5 @@
 import {createContext} from 'react';
+import type {DisconnectScope} from '@/api/contract';
 import type {ProxyOverride} from '@/types/proxy';
 import type {McpApprovalMode} from '@/types/ai';
 import type {ConnectionMetadata, DriverCapabilities} from '@/types/plugins';
@@ -224,7 +225,7 @@ export interface DatabaseContextType {
     loadConnections: (options?: {ifNeeded?: boolean}) => Promise<void>;
     isLoadingConnections: boolean;
     connect: (connectionId: string, options?: {activate?: boolean}) => Promise<void>;
-    disconnect: (connectionId?: string) => Promise<void>;
+    disconnect: (connectionId?: string, scope?: DisconnectScope) => Promise<void>;
     /**
      * Remove a connection from THIS window's UI without closing its backend pool.
      * Used when handing a connection off to a dedicated window (the pool is

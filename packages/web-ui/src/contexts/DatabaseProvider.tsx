@@ -36,7 +36,7 @@ import {
 } from '@/utils/database';
 import {useTabularisClient} from '@/hooks/useTabularisClient';
 import {listenTeamShare} from '@/hooks/useTeamShare';
-import type {TypedCommandCaller} from '@/api/contract';
+import type {DisconnectScope, TypedCommandCaller} from '@/api/contract';
 
 /** Label of the main window; Tauri defaults to this when none is configured. */
 const MAIN_WINDOW_LABEL = 'main';
@@ -1989,6 +1989,10 @@ export const DatabaseProvider = ({children}: {children: ReactNode}) => {
         } catch (error) {
             if (!isCurrentAttempt()) return;
             console.error('Failed to connect:', error);
+            // This window took the saved tabs when it began to connect.
+            if (detectPlatformEnvironment() === 'tauri') {
+                void client.call('disconnect_connection', {connectionId}).catch(() => {});
+            }
             setConnectionDataMap((prev) => {
                 const newMap = {...prev};
                 delete newMap[connectionId];
@@ -2004,7 +2008,7 @@ export const DatabaseProvider = ({children}: {children: ReactNode}) => {
         }
     };
 
-    const disconnect = async (connectionId?: string) => {
+    const disconnect = async (connectionId?: string, scope: DisconnectScope = {}) => {
         const targetId = connectionId || activeConnectionId;
         if (!targetId) return;
 
@@ -2012,7 +2016,7 @@ export const DatabaseProvider = ({children}: {children: ReactNode}) => {
         clearAutocompleteCache(targetId);
 
         try {
-            await client.call('disconnect_connection', {connectionId: targetId});
+            await client.call('disconnect_connection', {connectionId: targetId, ...scope});
         } catch (error) {
             console.error(`[DatabaseProvider] Failed to disconnect from ${targetId}:`, error);
         }

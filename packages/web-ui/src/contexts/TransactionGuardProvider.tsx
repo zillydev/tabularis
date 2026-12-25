@@ -8,7 +8,7 @@ import {
 import {getTabTransactions, refreshConnectionTransactions} from '@/hooks/useTabTransactions';
 import {useSettings} from '@/hooks/useSettings';
 import {useTabularisClient} from '@/hooks/useTabularisClient';
-import type {TypedCommandCaller} from '@/api/contract';
+import type {DisconnectScope, TypedCommandCaller} from '@/api/contract';
 import {toErrorMessage} from '@/utils/errors';
 import {
     commitTabTransactions,
@@ -197,10 +197,16 @@ export const TransactionGuardProvider = ({children}: {children: ReactNode}) => {
     );
 
     const guardConnection = useCallback(
-        (connectionId: string, proceed: () => void, cancel?: () => void) => {
+        (
+            connectionId: string,
+            proceed: () => void,
+            cancel?: () => void,
+            scope?: DisconnectScope,
+        ) => {
             const known = () =>
                 connectionTabsWithPendingChanges(getTabTransactions(), connectionId);
-            const recheck = () => refreshConnectionTransactions(client, connectionId).then(known);
+            const recheck = () =>
+                refreshConnectionTransactions(client, connectionId, scope).then(known);
             recheck().then(
                 (pending) => decide({tabs: pending, proceed, cancel, recheck}, null),
                 (reason) =>

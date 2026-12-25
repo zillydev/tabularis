@@ -8,6 +8,7 @@ pub mod data_files;
 pub mod database_objects;
 pub mod database_transfers;
 pub mod delete_impact;
+pub mod desktop_windows;
 pub mod dml_preview;
 pub mod file_transfers;
 pub mod generic_exports;

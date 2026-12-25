@@ -602,6 +602,25 @@ pub async fn release_connection(
     count
 }
 
+/// Release the desktop sessions of a connection, except those of `kept_tabs`.
+pub fn release_connection_except(
+    runtime: &RuntimeContext,
+    connection_id: &str,
+    kept_tabs: &std::collections::HashSet<String>,
+) {
+    let released = detach_where(
+        |session| {
+            session.owner.is_none()
+                && session.connection_id == connection_id
+                && !kept_tabs.contains(&session.tab_id)
+        },
+        Some(runtime),
+    );
+    for mut detached in released {
+        detached.release_in_background();
+    }
+}
+
 fn connection_runs() -> &'static Mutex<HashMap<(Option<Uuid>, String), usize>> {
     static RUNS: OnceLock<Mutex<HashMap<(Option<Uuid>, String), usize>>> = OnceLock::new();
     RUNS.get_or_init(Default::default)

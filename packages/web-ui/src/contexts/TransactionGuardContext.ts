@@ -1,4 +1,5 @@
 import {createContext} from 'react';
+import type {DisconnectScope} from '@/api/contract';
 import type {Tab} from '@/types/editor';
 
 export type GuardedTab = Pick<Tab, 'id' | 'type' | 'connectionId' | 'transactionMode'>;
@@ -13,7 +14,12 @@ export interface TransactionGuardContextType {
      */
     guardTabs: (tabs: readonly GuardedTab[], proceed: () => void, cancel?: () => void) => void;
     /** The same, for every tab of a connection about to disconnect. */
-    guardConnection: (connectionId: string, proceed: () => void, cancel?: () => void) => void;
+    guardConnection: (
+        connectionId: string,
+        proceed: () => void,
+        cancel?: () => void,
+        scope?: DisconnectScope,
+    ) => void;
 }
 
 export const TransactionGuardContext = createContext<TransactionGuardContextType>({

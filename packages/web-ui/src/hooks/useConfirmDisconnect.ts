@@ -1,4 +1,5 @@
 import {useCallback} from 'react';
+import type {DisconnectScope} from '@/api/contract';
 import {useTransactionGuard} from './useTransactionGuard';
 
 /**
@@ -8,12 +9,13 @@ import {useTransactionGuard} from './useTransactionGuard';
 export function useConfirmDisconnect() {
     const {guardConnection} = useTransactionGuard();
     return useCallback(
-        (connectionId: string) =>
+        (connectionId: string, scope?: DisconnectScope) =>
             new Promise<boolean>((resolve) => {
                 guardConnection(
                     connectionId,
                     () => resolve(true),
                     () => resolve(false),
+                    scope,
                 );
             }),
         [guardConnection],

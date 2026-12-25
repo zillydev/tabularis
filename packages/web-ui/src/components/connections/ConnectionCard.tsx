@@ -58,7 +58,7 @@ export const ConnectionCard = ({
     onToggleSelect,
 }: ConnectionCardProps) => {
     const {t} = useTranslation();
-    const {activeConnectionId, isConnectionOpenAnywhere} = useDatabase();
+    const {activeConnectionId, isConnectionOpen, isConnectionOpenAnywhere} = useDatabase();
 
     // Reflect connection status across all windows (open here or in another window).
     const isOpen = isConnectionOpenAnywhere(conn.id);
@@ -140,7 +140,7 @@ export const ConnectionCard = ({
             <CompactCardFooter className="gap-0.5 opacity-40 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity duration-150">
                 <ActionButtons
                     conn={conn}
-                    isOpen={isOpen}
+                    isOpen={isConnectionOpen(conn.id)}
                     isDriverEnabled={isDriverEnabled}
                     onConnect={onConnect}
                     onDisconnect={onDisconnect}

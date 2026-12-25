@@ -1,6 +1,6 @@
 import {useSyncExternalStore} from 'react';
 import type {TabTransactionStateEvent} from '@/api/events';
-import type {TypedCommandCaller} from '@/api/contract';
+import type {DisconnectScope, TypedCommandCaller} from '@/api/contract';
 import {
     applyTransactionState,
     replaceConnectionTransactions,
@@ -50,10 +50,11 @@ export function recordTabTransactionState(event: TabTransactionStateEvent) {
 export async function refreshConnectionTransactions(
     client: TypedCommandCaller,
     connectionId: string,
+    scope: DisconnectScope = {},
 ): Promise<void> {
     const asked = eventCount;
     const refresh = ++refreshCount;
-    const open = await client.call('get_open_transactions', {connectionId});
+    const open = await client.call('get_open_transactions', {connectionId, ...scope});
     if ((appliedRefreshes.get(connectionId) ?? 0) > refresh) return;
     appliedRefreshes.set(connectionId, refresh);
     const isNewer = (tabId: string) => (lastEvents.get(tabId) ?? 0) > asked;

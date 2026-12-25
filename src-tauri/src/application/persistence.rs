@@ -718,6 +718,15 @@ pub fn delete_editor_preferences(
     delete_editor_preferences_for_desktop(runtime, connection_id)
 }
 
+/// Keeps a tab file that cannot be read, so the next save does not overwrite it.
+pub(super) fn set_aside_editor_preferences(
+    runtime: &RuntimeContext,
+    connection_id: &str,
+) -> Result<(), String> {
+    let path = editor_preferences_path(runtime, connection_id);
+    fs::rename(&path, path.with_extension("unreadable.json")).map_err(|error| error.to_string())
+}
+
 fn editor_preferences_path(runtime: &RuntimeContext, connection_id: &str) -> PathBuf {
     runtime
         .paths

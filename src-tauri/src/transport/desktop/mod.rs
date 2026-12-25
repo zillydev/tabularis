@@ -348,6 +348,17 @@ pub fn run(args: crate::cli::Args, log_buffer: crate::logger::SharedLogBuffer) {
         // Only the main window is persisted; utility windows retain their
         // existing per-feature sizing and placement behavior.
         .on_window_event(|window, event| {
+            if let tauri::WindowEvent::Destroyed = event {
+                let app = window.app_handle().clone();
+                let label = window.label().to_string();
+                crate::async_rt::spawn(async move {
+                    if let Some(runtime) = app.try_state::<crate::runtime::RuntimeContext>() {
+                        crate::application::read_only::revoke_desktop_window(&runtime, &label)
+                            .await;
+                        crate::application::desktop_windows::window_closed(&runtime, &label).await;
+                    }
+                });
+            }
             if window.label() != "main" { return; }
             match event {
                 tauri::WindowEvent::Moved(_) | tauri::WindowEvent::Resized(_) => {

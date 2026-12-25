@@ -8,7 +8,11 @@ import type {PluginManifest, RegistryPluginWithStatus} from '@/types/plugins';
 vi.mock('lucide-react', async () => await vi.importActual('lucide-react'));
 vi.mock('@/hooks/usePluginRegistry', () => ({usePluginRegistry: vi.fn()}));
 vi.mock('@/hooks/useDatabase', () => ({
-    useDatabase: () => ({activeConnectionId: null, isConnectionOpenAnywhere: () => false}),
+    useDatabase: () => ({
+        activeConnectionId: null,
+        isConnectionOpen: () => false,
+        isConnectionOpenAnywhere: () => false,
+    }),
 }));
 vi.mock('@/components/connections/ActionButtons', () => ({ActionButtons: () => null}));
 
