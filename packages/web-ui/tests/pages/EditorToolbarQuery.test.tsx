@@ -682,7 +682,10 @@ describe('visual query database ownership', () => {
             });
             act(() => layout.activateSplit('vertical'));
         }
-        await screen.findAllByTitle('editor.newVisualQuery');
+        // Each pane loads its own connection's tabs, so one can be ready before the other.
+        await waitFor(() =>
+            expect(screen.getAllByTitle('editor.newVisualQuery')).toHaveLength(split ? 2 : 1),
+        );
         return view;
     }
     const create = (pane = 0) =>
