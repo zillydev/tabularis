@@ -1,4 +1,5 @@
 use crate::application::import_row_modes::{self, Batch, RowMode};
+use crate::drivers::common::quote_identifier;
 use crate::drivers::driver_trait::{DatabaseDriver, SqlDialect};
 use crate::drivers::sql_syntax::{quote_string_literal, BooleanLiterals, LiteralStyle, SqlSyntax};
 use crate::models::{ColumnDefinition, TableColumn};
@@ -43,25 +44,27 @@ pub struct ClipboardImportResult {
     pub table_created: bool,
 }
 
-/// How the driver's server reads string literals. MySQL takes a backslash as
-/// text when its `sql_mode` says so.
-async fn literal_style(
-    drv: &dyn DatabaseDriver,
-    params: &crate::models::ConnectionParams,
-    schema: Option<&str>,
-) -> Result<LiteralStyle, String> {
-    let style = SqlSyntax::resolve(&drv.manifest().capabilities).string_escape;
-    if style != LiteralStyle::Mysql || !drv.manifest().is_builtin {
-        return Ok(style);
+/// Quotes a string literal in the driver's declared literal style. A driver
+/// whose `sql_syntax` declares `string_escape: "backslash"` (no doubled-quote
+/// escape, no raw newlines in a literal) gets backslash escapes; every other
+/// driver doubles the quote.
+///
+/// MySQL text with a backslash or NUL becomes `_utf8mb4 X'<hex>'`, which reads
+/// the same with or without `NO_BACKSLASH_ESCAPES`, like
+/// `quoteSqlStringAnyMode` in the frontend.
+fn escape_sql_string(s: &str, style: LiteralStyle) -> String {
+    match style {
+        LiteralStyle::Mysql if s.contains(['\\', '\0']) => utf8_hex_literal(s),
+        LiteralStyle::Backslash => quote_string_literal(s, style),
+        LiteralStyle::Standard | LiteralStyle::Mysql => {
+            quote_string_literal(s, LiteralStyle::Standard)
+        }
     }
-    let modes = drv
-        .execute_query(params, "SELECT @@sql_mode", None, 1, schema)
-        .await?;
-    let mode = modes.rows.first().and_then(|row| row.first()?.as_str());
-    Ok(match mode {
-        Some(mode) if mode.contains("NO_BACKSLASH_ESCAPES") => LiteralStyle::Standard,
-        _ => style,
-    })
+}
+
+fn utf8_hex_literal(s: &str) -> String {
+    let hex: String = s.bytes().map(|b| format!("{b:02x}")).collect();
+    format!("_utf8mb4 X'{hex}'")
 }
 
 /// The SQL literal for a value the clipboard parser accepts as a boolean.
@@ -233,7 +236,7 @@ fn cell_literal(
     }
     match boolean_literal(value, boolean_style) {
         Some(literal) if takes_boolean => literal.to_string(),
-        _ => quote_string_literal(value, literal_style),
+        _ => escape_sql_string(value, literal_style),
     }
 }
 
@@ -241,10 +244,6 @@ fn cell_literal(
 /// (MySQL rejects double-quoted identifiers without ANSI_QUOTES).
 fn import_identifier_quote(drv: &dyn DatabaseDriver) -> &str {
     drv.manifest().capabilities.identifier_quote.as_str()
-}
-
-fn quote_identifier(name: &str, quote: &str) -> String {
-    format!("{quote}{}{quote}", name.replace(quote, &quote.repeat(2)))
 }
 
 fn table_ref(table_name: &str, schema: Option<&str>, quote: &str) -> String {
@@ -450,7 +449,7 @@ impl Swap<'_> {
         if self.dialect != SqlDialect::Mysql {
             return Ok(());
         }
-        let literal = |text: &str| quote_string_literal(text, LiteralStyle::Mysql);
+        let literal = |text: &str| escape_sql_string(text, LiteralStyle::Mysql);
         let database = self.schema.unwrap_or_else(|| params.database.primary());
         let sql = format!(
             "SELECT DISTINCT CONCAT(table_schema, '.', table_name) \
@@ -666,7 +665,7 @@ async fn insert_rows(
         }
     };
     let boolean_style = syntax.boolean_literals.unwrap_or(BooleanLiterals::Keywords);
-    let literal_style = literal_style(drv, params, schema_ref).await?;
+    let literal_style = syntax.string_escape;
     const BATCH_SIZE: usize = 500;
     if req.row_mode != RowMode::Insert {
         let literals: Vec<Vec<String>> = req

@@ -7,6 +7,7 @@ fn import_identifiers_use_the_connection_quote_and_escape_delimiters() {
     assert_eq!(quote_identifier("some`table", "`"), "`some``table`");
     assert_eq!(table_ref("table", Some("schema"), "`"), "`schema`.`table`");
     assert_eq!(table_ref("table", None, "\""), "\"table\"");
+    assert_eq!(table_ref("a]b", Some("dbo"), "["), "[dbo].[a]]b]");
 }
 
 #[test]
@@ -161,6 +162,7 @@ fn table_column(name: &str, data_type: &str) -> TableColumn {
         is_nullable: true,
         is_auto_increment: false,
         is_generated: false,
+        is_invisible: false,
         default_value: None,
         character_maximum_length: None,
         numeric_precision: None,
@@ -268,22 +270,20 @@ fn existing_columns_match_import_headers_in_any_case() {
 fn string_literals_follow_the_resolved_literal_style() {
     let value = "O'Brien \\ a\nb";
     let style_of = |caps: &DriverCapabilities| SqlSyntax::resolve(caps).string_escape;
-    let mysql = crate::drivers::mysql::MysqlDriver::new();
     let sqlite = crate::drivers::sqlite::SqliteDriver::new();
-    for (caps, literal) in [
-        (DriverCapabilities::default(), "'O''Brien \\ a\nb'"),
-        (sqlite.manifest().capabilities.clone(), "'O''Brien \\ a\nb'"),
-        (
-            mysql.manifest().capabilities.clone(),
-            "'O''Brien \\\\ a\nb'",
-        ),
+    for caps in [
+        DriverCapabilities::default(),
+        sqlite.manifest().capabilities.clone(),
     ] {
-        assert_eq!(quote_string_literal(value, style_of(&caps)), literal);
+        assert_eq!(
+            escape_sql_string(value, style_of(&caps)),
+            "'O''Brien \\ a\nb'"
+        );
     }
     let googlesql = crate::drivers::sql_syntax_tests::googlesql_capabilities();
     assert_eq!(style_of(&googlesql), LiteralStyle::Backslash);
     assert_eq!(
-        quote_string_literal(value, style_of(&googlesql)),
+        escape_sql_string(value, style_of(&googlesql)),
         "'O\\'Brien \\\\ a\\nb'"
     );
     let row = vec![Some("it's".to_string()), None];
@@ -296,6 +296,21 @@ fn string_literals_follow_the_resolved_literal_style() {
         ),
         "('it\\'s', NULL)"
     );
+}
+
+#[test]
+fn mysql_text_with_a_backslash_or_nul_is_sent_as_hex() {
+    let mysql = crate::drivers::mysql::MysqlDriver::new();
+    let style = SqlSyntax::resolve(&mysql.manifest().capabilities).string_escape;
+    for (value, literal) in [
+        ("C:\\", "_utf8mb4 X'433a5c'"),
+        ("a\0b", "_utf8mb4 X'610062'"),
+        ("\\'é", "_utf8mb4 X'5c27c3a9'"),
+        ("O'Brien\nb", "'O''Brien\nb'"),
+        ("", "''"),
+    ] {
+        assert_eq!(escape_sql_string(value, style), literal, "{value:?}");
+    }
 }
 
 #[test]

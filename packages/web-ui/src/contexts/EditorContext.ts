@@ -60,6 +60,8 @@ export interface EditorContextType {
     /** Preview switches do not change MRU history until the selection is committed. */
     setActiveTabId: (id: string, options?: {preview?: boolean}) => void;
     getRecentTabIds: () => string[];
+    /** The saved tabs of the active connection are in; loading them replaces its tabs. */
+    tabsLoaded: boolean;
     getSchema: (
         connectionId: string,
         schemaVersion?: number,
@@ -87,6 +89,10 @@ export interface EditorStore {
     loadedConnectionsRef: RefObject<Map<string, {tabs: Tab[]; activeTabId: string | null} | null>>;
     /** Ids of the tabs added to a connection before its saved tabs were read. */
     addedBeforeLoadRef: RefObject<Map<string, Set<string>>>;
+    /** The tabs each connection's file held when this window last read or wrote it. */
+    storedTabsRef: RefObject<Map<string, Tab[]>>;
+    /** The last save of each connection that has not finished. */
+    runningSavesRef: RefObject<Map<string, Promise<void>>>;
     /** Connections on screen, once for each provider that shows them. */
     shownConnectionIds: string[];
     /** Marks a connection as on screen until the returned function is called. */

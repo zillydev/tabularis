@@ -1,5 +1,6 @@
 use super::stmt_classify::{
-    find_first_top_level_object_keyword, is_single_statement, is_text_protocol_stmt, session_effect,
+    find_first_top_level_object_keyword, is_single_statement, is_text_protocol_stmt,
+    may_switch_database, session_effect,
 };
 use crate::drivers::pinned_sessions::SessionEffect;
 
@@ -36,6 +37,7 @@ fn a_session_change_is_told_from_other_settings() {
         "XA START 'x'",
         "DROP DATABASE app; CREATE DATABASE app",
         "USE staging; DELETE FROM users",
+        r"SELECT '\'; USE staging; -- '",
     ] {
         assert_eq!(session_effect(sql), SessionEffect::Unknown, "{sql}");
     }
@@ -153,5 +155,52 @@ fn is_single_statement_refuses_a_separator_it_cannot_place() {
         "SELECT `a;b` FROM t",
     ] {
         assert!(!is_single_statement(sql), "{sql}");
+    }
+}
+
+#[test]
+fn may_switch_database_reads_the_first_keyword() {
+    for sql in [
+        "USE shop",
+        "  use `shop`;",
+        "Use`shop`",
+        "-- switch\nUSE shop",
+        "# switch\nUSE shop",
+        "/* switch */ USE shop",
+    ] {
+        assert!(may_switch_database(sql), "{sql}");
+    }
+    for sql in [
+        "SELECT * FROM t USE INDEX (i)",
+        "USER",
+        "UPDATE users SET a = 1",
+        "-- USE shop",
+        "",
+    ] {
+        assert!(!may_switch_database(sql), "{sql}");
+    }
+}
+
+#[test]
+fn may_switch_database_finds_a_use_further_in() {
+    for sql in [
+        "BEGIN; USE b; COMMIT",
+        "SELECT 1;use`b`",
+        "/*!50001 USE b */",
+        "/*!50001USE b*/",
+        "/*M!100100 USE b */",
+        "SELECT 1 /*! ; USE b */",
+        // Not a statement, but only the server's sql_mode could tell.
+        "SELECT 'a; USE b'",
+    ] {
+        assert!(may_switch_database(sql), "{sql}");
+    }
+    for sql in [
+        "SELECT * FROM t USE INDEX (i);",
+        "SELECT 'how to use it'",
+        "BEGIN; UPDATE users SET a = 1; COMMIT",
+        "SELECT /*!40001 SQL_NO_CACHE */ * FROM t",
+    ] {
+        assert!(!may_switch_database(sql), "{sql}");
     }
 }

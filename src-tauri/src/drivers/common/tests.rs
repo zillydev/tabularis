@@ -1,7 +1,7 @@
 use crate::drivers::driver_trait::{DriverCapabilities, SqlDialect};
 
 use super::{
-    build_paginated_query, build_paginated_query_for, calculate_query_timing,
+    build_count_query, build_paginated_query, build_paginated_query_for, calculate_query_timing,
     calculate_query_timing_from_start, check_explainable_statement,
     check_explainable_statement_for_dialect, decode_blob_wire_format, encode_blob,
     encode_blob_full, full_type_if_distinct, has_unread_row_limit, i64_to_json,
@@ -298,8 +298,12 @@ fn test_mariadb_dml_returning_still_fetches_rows() {
 
 #[test]
 fn test_returns_result_set_for_sqlite_brackets_and_positional_parameters() {
-    assert!(!returns_result_set("UPDATE t SET [before RETURNING after] = 1"));
-    assert!(!returns_result_set("UPDATE t SET x = ([before ) RETURNING after])"));
+    assert!(!returns_result_set(
+        "UPDATE t SET [before RETURNING after] = 1"
+    ));
+    assert!(!returns_result_set(
+        "UPDATE t SET x = ([before ) RETURNING after])"
+    ));
     assert!(returns_result_set("UPDATE t SET x=?RETURNING x"));
     assert!(returns_result_set("UPDATE t SET x=?1RETURNING x"));
 }
@@ -1794,6 +1798,16 @@ mod routine_builders {
     }
 
     #[test]
+    fn a_bracket_quote_closes_with_its_own_character() {
+        assert_eq!(quote_qualified("fn", Some("dbo"), "["), "[dbo].[fn]");
+        assert_eq!(quote_qualified("a[b]c", None, "["), "[a[b]]c]");
+        assert_eq!(
+            generic_drop_routine_sql("p", "PROCEDURE", Some("dbo"), "["),
+            "DROP PROCEDURE [dbo].[p]"
+        );
+    }
+
+    #[test]
     fn generic_call_and_drop() {
         let sql = generic_routine_call_sql("p", "PROCEDURE", &[arg(Some("x"), false)], None, "\"");
         assert_eq!(sql, "CALL \"p\"('x');");
@@ -2020,12 +2034,18 @@ mod unknown_srid_marker_tests {
         // what carries it.
         assert!(full_type_has_unknown_srid("point SRID unknown "));
         assert!(full_type_has_unknown_srid("point SRID unknown\t"));
-        assert_eq!(full_type_without_unknown_srid("point SRID unknown "), "point");
+        assert_eq!(
+            full_type_without_unknown_srid("point SRID unknown "),
+            "point"
+        );
     }
 
     #[test]
     fn the_marker_is_stripped_before_a_statement() {
-        assert_eq!(full_type_without_unknown_srid("point SRID unknown"), "point");
+        assert_eq!(
+            full_type_without_unknown_srid("point SRID unknown"),
+            "point"
+        );
         assert_eq!(
             full_type_without_unknown_srid("point SRID unknown"),
             "point".to_string()
@@ -2035,7 +2055,10 @@ mod unknown_srid_marker_tests {
             full_type_without_unknown_srid("point SRID 4326"),
             "point SRID 4326"
         );
-        assert_eq!(full_type_without_unknown_srid("varchar(255)"), "varchar(255)");
+        assert_eq!(
+            full_type_without_unknown_srid("varchar(255)"),
+            "varchar(255)"
+        );
     }
 
     #[test]
@@ -2255,4 +2278,51 @@ fn a_document_with_a_number_too_large_for_the_frontend_goes_as_text() {
     };
     let sent = serde_json::to_value(&result).unwrap();
     assert_eq!(sent["rows"], serde_json::json!([[exact, small, 7]]));
+}
+
+fn count_body(query: &str) -> String {
+    let count = build_count_query(query);
+    let body = count
+        .strip_prefix("SELECT COUNT(*) FROM (")
+        .and_then(|rest| rest.strip_suffix("\n) as count_wrapper"))
+        .expect("count wrapper");
+    body.to_string()
+}
+
+#[test]
+fn build_count_query_keeps_the_closing_paren_out_of_a_trailing_comment() {
+    // A trailing comment stays, but the `)` is on the next line.
+    for query in [
+        "SELECT * FROM orders -- recent first",
+        "SELECT * FROM orders # recent",
+        "SELECT * FROM orders -- note (a)",
+        "SELECT * FROM orders --note",
+        "SELECT * FROM orders /* newest ) */",
+        "WITH recent AS (\n  SELECT * FROM orders -- last week\n)\nSELECT * FROM recent",
+    ] {
+        assert_eq!(count_body(query), query, "{query:?}");
+    }
+}
+
+#[test]
+fn build_count_query_drops_the_trailing_terminator() {
+    assert_eq!(count_body("SELECT 1;"), "SELECT 1");
+    assert_eq!(count_body("  SELECT 1;;\n"), "SELECT 1");
+    assert_eq!(count_body("SELECT 1 ;"), "SELECT 1 ");
+}
+
+#[test]
+fn build_count_query_leaves_quoted_and_nested_text_alone() {
+    // Each one counted before the `)` moved, so only the newline may change.
+    for query in [
+        "SELECT $$a; -- b$$ AS s",
+        "SELECT * FROM t /* a /* b */ ; -- */",
+        "SELECT 'x\\', '; -- ' AS y FROM t",
+    ] {
+        assert_eq!(
+            build_count_query(query),
+            format!("SELECT COUNT(*) FROM ({query}\n) as count_wrapper"),
+            "{query:?}"
+        );
+    }
 }

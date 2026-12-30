@@ -8,6 +8,7 @@ mod explain;
 mod helpers;
 mod multi_result;
 mod routines;
+mod row_count;
 mod row_identity;
 mod sessions;
 mod single_row;
@@ -22,11 +23,15 @@ mod cancel_tests;
 #[cfg(test)]
 mod column_comment_tests;
 #[cfg(test)]
+mod row_count_tests;
+#[cfg(test)]
 mod stmt_classify_tests;
 
 #[cfg(test)]
 mod tests;
 
+use crate::commands::TransactionalCancelSignal;
+use crate::drivers::cancellable::{Cancellable, CancellableQuery};
 use crate::drivers::common::parse_unsafe_bigint_string;
 use crate::models::{
     ConnectionParams, ForeignKey, Index, Pagination, QueryResult, RoutineInfo, RoutineParameter,
@@ -38,9 +43,10 @@ pub use explain::explain_query;
 use extract::extract_value;
 use helpers::{
     escape_identifier, inline_str_placeholders, is_raw_sql_function, is_wkt_geometry,
-    mysql_alter_column_with_unknown_srid, mysql_bytes_literal, mysql_column_types,
-    mysql_default_sql, mysql_is_generated, mysql_on_update, mysql_row_max_length, mysql_row_str,
-    mysql_row_str_opt, mysql_server_flags, mysql_spatial_column_type, mysql_spatial_srs_ids,
+    mysql_alter_column_with_unknown_srid, mysql_bytes_literal, mysql_column_attributes_unchanged,
+    mysql_column_types, mysql_default_sql, mysql_is_generated, mysql_is_invisible, mysql_on_update,
+    mysql_reports_hex_binary_defaults, mysql_row_max_length, mysql_row_str, mysql_row_str_opt,
+    mysql_script_sql_mode, mysql_server_flags, mysql_spatial_column_type, mysql_spatial_srs_ids,
     mysql_spatial_srs_lookup, mysql_string_literal, mysql_supports_srs_lookup, qualified_name,
     sql_mode_has_no_backslash_escapes, takes_character_set, SpatialSrsLookup,
 };
@@ -123,6 +129,39 @@ async fn server_no_backslash_escapes(pool: &sqlx::MySqlPool) -> Result<bool, Str
     Ok(sql_mode_has_no_backslash_escapes(&mysql_row_str(&row, 0)))
 }
 
+/// The CHECK that MariaDB holds as part of a column's definition (its JSON
+/// validation is one). MySQL turns column checks into table constraints, which
+/// `CHANGE` and `MODIFY` leave alone.
+async fn mariadb_column_check(
+    pool: &sqlx::MySqlPool,
+    text: TextProto,
+    db_name: &str,
+    table: &str,
+    column: &str,
+) -> Result<Option<String>, String> {
+    use sqlx::Executor;
+    let row = pool
+        .fetch_one(sqlx::raw_sql("SELECT VERSION()"))
+        .await
+        .map_err(|e| e.to_string())?;
+    if !mysql_server_flags(&mysql_row_str(&row, 0), "").0 {
+        return Ok(None);
+    }
+    let query = r#"
+        SELECT check_clause
+        FROM information_schema.check_constraints
+        WHERE constraint_schema = ? AND table_name = ? AND constraint_name = ? AND `level` = 'Column'
+    "#;
+    match fetch_all_rows(pool, text, query, &[db_name, table, column]).await {
+        Ok(rows) => Ok(rows.first().map(|row| mysql_row_str(row, 0))),
+        // Some older MariaDB servers (seen on 10.4) have no `level` column in
+        // `check_constraints`. Their columns are altered without looking for
+        // a check, so a column check is still lost there.
+        Err(error) if error.contains("(42S22)") || error.contains("(42S02)") => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 /// Reads `@@SESSION.sql_mode` from an already-acquired connection and reports `NO_BACKSLASH_ESCAPES`.
 async fn conn_no_backslash_escapes(conn: &mut sqlx::MySqlConnection) -> Result<bool, String> {
     use sqlx::Executor;
@@ -131,6 +170,29 @@ async fn conn_no_backslash_escapes(conn: &mut sqlx::MySqlConnection) -> Result<b
         .await
         .map_err(|e| e.to_string())?;
     Ok(sql_mode_has_no_backslash_escapes(&mysql_row_str(&row, 0)))
+}
+
+/// Makes a connection run a SQL file in the server's `sql_mode`, as the
+/// `mysql` client does: routines keep the mode they are created with and views
+/// are parsed under it, so `||` in them must not turn into concatenation.
+pub(crate) async fn use_script_sql_mode(conn: &mut sqlx::MySqlConnection) -> Result<(), String> {
+    use sqlx::Executor;
+    let row = conn
+        .fetch_one(sqlx::raw_sql(
+            "SELECT @@SESSION.sql_mode, @@GLOBAL.sql_mode",
+        ))
+        .await
+        .map_err(|e| e.to_string())?;
+    if let Some(mode) = mysql_script_sql_mode(&mysql_row_str(&row, 0), &mysql_row_str(&row, 1)) {
+        let sql = format!(
+            "SET SESSION sql_mode = {}",
+            mysql_string_literal(&mode, false)
+        );
+        conn.execute(sqlx::raw_sql(&sql))
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 /// The SRID attribute of the spatial columns of a table.
@@ -561,6 +623,7 @@ pub async fn get_columns(
                     &data_type,
                     is_mariadb,
                     no_backslash_escapes,
+                    mysql_reports_hex_binary_defaults(&mysql_row_str(r, 11)),
                 )
             } else {
                 None
@@ -583,6 +646,7 @@ pub async fn get_columns(
                 is_nullable: null_str == "YES",
                 is_auto_increment,
                 is_generated: mysql_is_generated(&extra),
+                is_invisible: mysql_is_invisible(&extra),
                 default_value,
                 character_maximum_length,
                 numeric_precision,
@@ -717,6 +781,7 @@ pub async fn get_all_columns_batch(
                 &data_type,
                 is_mariadb,
                 no_backslash_escapes,
+                mysql_reports_hex_binary_defaults(&mysql_row_str(row, 12)),
             )
         } else {
             None
@@ -739,6 +804,7 @@ pub async fn get_all_columns_batch(
             is_nullable: null_str == "YES",
             is_auto_increment,
             is_generated: mysql_is_generated(&extra),
+            is_invisible: mysql_is_invisible(&extra),
             default_value,
             character_maximum_length,
             numeric_precision,
@@ -1596,6 +1662,7 @@ pub async fn get_view_columns(
                 is_nullable: null_str == "YES",
                 is_auto_increment,
                 is_generated: false,
+                is_invisible: false,
                 default_value,
                 character_maximum_length,
                 numeric_precision,
@@ -2025,19 +2092,73 @@ pub async fn execute_read_only_query(
     page: u32,
     schema: Option<&str>,
 ) -> Result<QueryResult, String> {
+    let mut run = begin_read_only(params, schema).await?;
+    let text = TextProto::protocol_only(force_text_protocol(params));
+    let outcome = run
+        .exec_within_query_timeout(params, query, limit, page, text)
+        .await?;
+    end_read_only(run).await;
+    outcome
+}
+
+async fn begin_read_only(
+    params: &ConnectionParams,
+    schema: Option<&str>,
+) -> Result<cancel::InFlight, String> {
     use sqlx::Executor as _;
     let mut run = acquire_mysql_conn(params, schema).await?;
     run.conn()
         .execute(sqlx::raw_sql("START TRANSACTION READ ONLY"))
         .await
         .map_err(|e| e.to_string())?;
-    let text = TextProto::protocol_only(force_text_protocol(params));
-    let outcome = run
-        .exec_within_query_timeout(params, query, limit, page, text)
-        .await?;
-    match run.conn().execute(sqlx::raw_sql("ROLLBACK")).await {
+    Ok(run)
+}
+
+/// Rolls back without chaining, so `completion_type` CHAIN can't hand the pool
+/// a connection still inside a read-only transaction.
+async fn end_read_only(mut run: cancel::InFlight) {
+    use sqlx::Executor as _;
+    match run
+        .conn()
+        .execute(sqlx::raw_sql(tab_session::ROLLBACK))
+        .await
+    {
         Ok(_) => run.release(),
         Err(e) => log::warn!("MySQL: ROLLBACK after a read-only query failed: {e}"),
+    }
+}
+
+/// Runs a query until it ends or `cancel` is signalled. A stopped statement
+/// is reported only once the server has ended it. The stop is a `KILL QUERY`
+/// for the connection this query runs on, never for another session.
+pub async fn execute_cancellable(
+    query: CancellableQuery<'_>,
+    cancel: &TransactionalCancelSignal,
+) -> Result<Cancellable<QueryResult>, String> {
+    let params = query.params;
+    let start = async {
+        if query.read_only {
+            begin_read_only(params, query.schema).await
+        } else {
+            acquire_mysql_conn(params, query.schema).await
+        }
+    };
+    let mut run = tokio::select! {
+        biased;
+        // The query has not been sent yet.
+        _ = cancel.notified() => return Ok(Cancellable::Stopped),
+        run = start => run?,
+    };
+    let text = TextProto::protocol_only(force_text_protocol(params));
+    let (outcome, ended) = run
+        .exec_until_cancelled(params, query.query, query.limit, text, cancel)
+        .await;
+    if ended {
+        if query.read_only {
+            end_read_only(run).await;
+        } else {
+            run.release();
+        }
     }
     outcome
 }
@@ -2828,7 +2949,9 @@ impl MysqlDriver {
                     explain: true,
                     readonly: false,
                     read_only_queries: true,
+                    readonly_session_properties: false,
                     manual_commit: true,
+                    write_undo: false,
                     table_copy: false,
                     transactional_batch: true,
                     table_export: None,
@@ -3388,6 +3511,23 @@ impl DatabaseDriver for MysqlDriver {
         execute_read_only_query(params, query, limit, page, schema).await
     }
 
+    async fn execute_cancellable(
+        &self,
+        query: CancellableQuery<'_>,
+        cancel: &TransactionalCancelSignal,
+    ) -> Result<Cancellable<QueryResult>, String> {
+        execute_cancellable(query, cancel).await
+    }
+
+    async fn count_rows_by_reading(
+        &self,
+        params: &crate::models::ConnectionParams,
+        query: &str,
+        schema: Option<&str>,
+    ) -> Result<Option<u64>, String> {
+        row_count::count_rows(params, query, schema).await
+    }
+
     async fn execute_batch(
         &self,
         params: &crate::models::ConnectionParams,
@@ -3711,29 +3851,59 @@ impl DatabaseDriver for MysqlDriver {
         params: &ConnectionParams,
         table: &str,
         old_column: crate::models::ColumnDefinition,
-        mut new_column: crate::models::ColumnDefinition,
+        new_column: crate::models::ColumnDefinition,
         schema: Option<&str>,
     ) -> Result<Vec<String>, String> {
         // CHANGE and MODIFY would give the column the table's collation, and
         // converting its text can lose characters.
+        let mut restated = new_column.clone();
         if takes_character_set(&new_column.data_type) {
             if let Some(collation) =
                 column_collation(params, table, &old_column.name, schema).await?
             {
-                new_column.data_type.push_str(&collation);
+                restated.data_type.push_str(&collation);
             }
-        }
-        if new_column.comment.as_deref().unwrap_or("").is_empty() {
-            return self
-                .get_alter_column_sql(table, old_column, new_column, schema)
-                .await;
         }
         let pool = get_mysql_pool(params).await?;
         let mut driver = Self::new();
         driver.no_backslash_escapes = server_no_backslash_escapes(&pool).await?;
-        driver
-            .get_alter_column_sql(table, old_column, new_column, schema)
-            .await
+        let db_name = schema.unwrap_or_else(|| params.database.primary());
+        let text = resolve_text_proto(&pool, params).await?;
+        let Some(check) =
+            mariadb_column_check(&pool, text, db_name, table, &old_column.name).await?
+        else {
+            return driver
+                .get_alter_column_sql(table, old_column, restated, schema)
+                .await;
+        };
+
+        // MariaDB keeps a column CHECK in the column definition, so CHANGE and
+        // MODIFY drop it unless it is restated. It names the column, so a
+        // rename has to be a separate RENAME COLUMN, which carries it along.
+        let rename = (old_column.name != new_column.name).then(|| {
+            format!(
+                "ALTER TABLE `{}` RENAME COLUMN `{}` TO `{}`",
+                escape_identifier(table),
+                escape_identifier(&old_column.name),
+                escape_identifier(&new_column.name)
+            )
+        });
+        if rename.is_some()
+            // Compared exactly: ENUM members differ by case.
+            && old_column.data_type == new_column.data_type
+            && mysql_column_attributes_unchanged(&old_column, &new_column)
+        {
+            return Ok(rename.into_iter().collect());
+        }
+        restated.name = old_column.name.clone();
+        let mut statements: Vec<String> = driver
+            .get_alter_column_sql(table, old_column, restated, schema)
+            .await?
+            .into_iter()
+            .map(|statement| format!("{statement} CHECK ({check})"))
+            .collect();
+        statements.extend(rename);
+        Ok(statements)
     }
 
     async fn get_create_index_sql(

@@ -10,6 +10,7 @@ import React, {
     useId,
 } from 'react';
 import {useTranslation} from 'react-i18next';
+import {usePluginDecorations} from '@/hooks/usePluginDecorations';
 import {isBooleanColumnType} from '@/utils/boolean';
 import {isOptimisticComparableValue} from '@/utils/gridConflicts';
 import {
@@ -83,6 +84,9 @@ import {
     DATA_GRID_MIN_COLUMN_WIDTH,
     DATA_GRID_MAX_COLUMN_WIDTH,
     formatCellValue,
+    formatEpochDateTime,
+    hasOnlyIntegerValues,
+    isIntegerColumnType,
     getColumnSortInfo,
     calculateSelectionRange,
     toggleSetValue,
@@ -211,6 +215,7 @@ import {
     visibleColumnsInRange,
     withoutHiddenColumns,
 } from '@/utils/hiddenColumns';
+import {uniqueColumnLabels} from '@/utils/columnEditability';
 import type {PendingInsertion, TableColumn, ForeignKey} from '@/types/editor';
 import type {ResultCommands} from '@/types/commands';
 import {MemoRow, type EditorOpenReason, type RowCtx} from './DataGridRow';
@@ -271,6 +276,8 @@ export interface DataGridCommandTarget {
     focusSortButton: (columnIndex: number, columnName: string) => boolean;
 }
 
+const EMPTY_COLUMN_METADATA: readonly TableColumn[] = [];
+
 interface DataGridProps {
     ref?: React.Ref<DataGridCommandTarget>;
     columns: string[];
@@ -297,6 +304,8 @@ interface DataGridProps {
     nullableColumns?: string[];
     columnMetadata?: TableColumn[];
     foreignKeys?: ForeignKey[];
+    /** Foreign keys by column for a result with no single table (a JOIN). */
+    columnForeignKeys?: ReadonlyMap<string, ForeignKey>;
     onForeignKeyNavigate?: (fk: ForeignKey, value: unknown) => void;
     onFilterByValue?: (
         column: string,
@@ -406,6 +415,19 @@ interface DataGridProps {
      */
     onMoveColumnTo?: (colIndex: number, position: number) => void;
     /**
+     * Labels of the integer columns shown as date/time (#693).
+     * Display only: editing, copy, export and filters keep the raw integer.
+     */
+    dateTimeColumns?: ReadonlySet<string>;
+    /**
+     * Unique label of each column in `columns`, which `dateTimeColumns` uses.
+     * Needed only when `columns` is not in result order: repeated names are
+     * numbered in result order. Made from `columns` by default.
+     */
+    columnLabels?: readonly string[];
+    /** Changes the date/time columns. The header menu offers the toggle only with it. */
+    onDateTimeColumnsChange?: (dateTime: ReadonlySet<string>) => void;
+    /**
      * Transposed layout (#561): result columns render as rows and records as
      * columns. Display only: selection, editing and copy stay row-based.
      */
@@ -425,6 +447,7 @@ interface DataGridProps {
 
 // Stable empty window for the record virtualizer while it is disabled.
 const NO_VIRTUAL_ITEMS: VirtualItem[] = [];
+const NO_DATE_TIME_COLUMNS: ReadonlySet<string> = new Set<string>();
 
 // Keys handled by the grid itself when a cell is focused; anything else keeps
 // its default behaviour.
@@ -509,6 +532,8 @@ function claimActiveGrid(own: GridActivity) {
     }
 }
 
+const NO_COLUMN_FOREIGN_KEYS: ReadonlyMap<string, ForeignKey> = new Map();
+
 export const DataGrid = React.memo(function DataGrid({
     ref,
     columns,
@@ -523,6 +548,7 @@ export const DataGrid = React.memo(function DataGrid({
     nullableColumns,
     columnMetadata,
     foreignKeys,
+    columnForeignKeys,
     onForeignKeyNavigate,
     onFilterByValue,
     onLoadColumnStats,
@@ -572,6 +598,9 @@ export const DataGrid = React.memo(function DataGrid({
     onMoveColumn,
     onResetColumnOrder,
     onMoveColumnTo,
+    dateTimeColumns = NO_DATE_TIME_COLUMNS,
+    columnLabels: columnLabelsProp,
+    onDateTimeColumnsChange,
     transposed = false,
     conditionalFormatting = false,
     savedColumnWidths,
@@ -644,6 +673,20 @@ export const DataGrid = React.memo(function DataGrid({
     // Hidden columns (#1299) are a view over the result: `colIndex` keeps
     // pointing into `columns` everywhere, and only rendering, navigation,
     // selection, paste and selection copy/export skip the hidden ones.
+    // Repeated names such as `id`, `id` have one label each, so the date/time
+    // toggle changes one column only (#693).
+    const columnLabels = useMemo(
+        () => columnLabelsProp ?? uniqueColumnLabels(columns),
+        [columnLabelsProp, columns],
+    );
+    const dateTimeColIndices = useMemo<ReadonlySet<number>>(() => {
+        const indices = new Set<number>();
+        if (dateTimeColumns.size === 0) return indices;
+        columnLabels.forEach((label, index) => {
+            if (dateTimeColumns.has(label)) indices.add(index);
+        });
+        return indices;
+    }, [dateTimeColumns, columnLabels]);
     const {hiddenColIndices, visibleColIndices} = useMemo(() => {
         const hidden = hiddenColumnsProp ?? NO_HIDDEN_COLUMNS;
         const visible = getVisibleColumnIndices(columns.length, hidden);
@@ -929,6 +972,16 @@ export const DataGrid = React.memo(function DataGrid({
         return new Map(columnMetadata.map((col) => [col.name, col.comment]));
     }, [columnMetadata]);
 
+    const columnHeaderDecorations = usePluginDecorations({
+        slot: 'data-grid.column-header.decoration',
+        connectionId,
+        driver: fkDriverId,
+        database,
+        schema: activeSchema,
+        tableName,
+        columns: columnMetadata ?? EMPTY_COLUMN_METADATA,
+    });
+
     // Create column length map for O(1) lookup during blob rendering decisions
     const columnLengthMap = useMemo(() => {
         if (!columnMetadata) return null;
@@ -1081,10 +1134,14 @@ export const DataGrid = React.memo(function DataGrid({
         ],
     );
 
-    // FKs belong to the source table; ignore stale ones for table-less results.
+    // FKs belong to the source table; ignore stale ones for table-less results,
+    // whose columns carry their own source table's keys.
     const fksByColumn = useMemo(
-        () => pickPrimaryForeignKeyByColumn(tableName ? foreignKeys : undefined),
-        [foreignKeys, tableName],
+        () =>
+            tableName
+                ? pickPrimaryForeignKeyByColumn(foreignKeys)
+                : (columnForeignKeys ?? NO_COLUMN_FOREIGN_KEYS),
+        [foreignKeys, tableName, columnForeignKeys],
     );
     const headerTooltipIdPrefix = useId();
 
@@ -2455,7 +2512,11 @@ export const DataGrid = React.memo(function DataGrid({
                         const colType = columnTypeMap?.get(colName);
                         const colComment = columnCommentMap?.get(colName);
                         const colFk = fksByColumn.get(colName);
-                        const hasMetadataTooltip = Boolean(colType || colComment || colFk);
+                        const colDecoration = columnHeaderDecorations.get(colName);
+                        const colDecorationTooltip = colDecoration?.tooltip;
+                        const hasMetadataTooltip = Boolean(
+                            colType || colComment || colFk || colDecorationTooltip,
+                        );
                         const tooltipAlignment =
                             !transposed && index === visibleColIndices[visibleColIndices.length - 1]
                                 ? 'right-0'
@@ -2485,7 +2546,51 @@ export const DataGrid = React.memo(function DataGrid({
                                         : undefined
                                 }
                             >
-                                <span className="truncate">{colName}</span>
+                                {colDecoration?.secondaryText ? (
+                                    <span
+                                        className={
+                                            transposed
+                                                ? colDecoration.badge
+                                                    ? 'flex min-w-0 max-w-[65%] overflow-hidden items-baseline gap-1.5'
+                                                    : 'flex min-w-0 overflow-hidden items-baseline gap-1.5'
+                                                : 'flex flex-col min-w-0 leading-tight'
+                                        }
+                                    >
+                                        <span
+                                            className={
+                                                transposed
+                                                    ? 'shrink-0 max-w-full truncate'
+                                                    : 'truncate'
+                                            }
+                                        >
+                                            {colName}
+                                        </span>
+                                        <span
+                                            data-testid="column-header-decoration-secondary"
+                                            className="min-w-0 truncate text-[10px] font-normal normal-case tracking-normal text-muted"
+                                        >
+                                            {colDecoration.secondaryText}
+                                        </span>
+                                    </span>
+                                ) : (
+                                    <span
+                                        className={
+                                            transposed && colDecoration?.badge
+                                                ? 'min-w-0 max-w-[65%] truncate'
+                                                : 'truncate'
+                                        }
+                                    >
+                                        {colName}
+                                    </span>
+                                )}
+                                {colDecoration?.badge && (
+                                    <span
+                                        data-testid="column-header-decoration-badge"
+                                        className="min-w-0 truncate text-[10px] font-normal normal-case tracking-normal leading-none px-1.5 py-0.5 rounded bg-surface-secondary text-muted border border-default"
+                                    >
+                                        {colDecoration.badge}
+                                    </span>
+                                )}
                                 {colFk && (
                                     <Link2
                                         size={12}
@@ -2567,6 +2672,15 @@ export const DataGrid = React.memo(function DataGrid({
                                                 {colComment}
                                             </span>
                                         )}
+                                        {colDecorationTooltip &&
+                                            colDecorationTooltip !== colComment && (
+                                                <span
+                                                    data-testid="column-header-decoration-tooltip"
+                                                    className="mt-1 block whitespace-pre-wrap text-secondary"
+                                                >
+                                                    {colDecorationTooltip}
+                                                </span>
+                                            )}
                                     </span>
                                 )}
                             </div>
@@ -2583,6 +2697,7 @@ export const DataGrid = React.memo(function DataGrid({
             onSort,
             columnTypeMap,
             columnCommentMap,
+            columnHeaderDecorations,
             fksByColumn,
             fkDriverId,
             transposed,
@@ -2979,12 +3094,14 @@ export const DataGrid = React.memo(function DataGrid({
                 : FIT_COLUMN_PADDING;
             const colType = columnTypeMap?.get(colName);
             const colLength = columnLengthMap?.get(colName);
-            const textWidths = mergedRows.map(
-                (row) =>
-                    ctx.measureText(
-                        formatCellValue(row.rowData[colIndex], nullLabel, colType, colLength),
-                    ).width,
-            );
+            const asDateTime = dateTimeColIndices.has(colIndex);
+            const textWidths = mergedRows.map((row) => {
+                const value = row.rowData[colIndex];
+                const text =
+                    (asDateTime ? formatEpochDateTime(value) : null) ??
+                    formatCellValue(value, nullLabel, colType, colLength);
+                return ctx.measureText(text).width;
+            });
             const headerContent = headerCell?.firstElementChild as HTMLElement | null | undefined;
             if (headerContent) {
                 headerContent.style.width = 'max-content';
@@ -3009,6 +3126,7 @@ export const DataGrid = React.memo(function DataGrid({
             resizeColumn,
             renderedWidthIndices,
             nullLabel,
+            dateTimeColIndices,
         ],
     );
     // Don't let the full-width table distribute extra space across locked
@@ -5576,6 +5694,7 @@ export const DataGrid = React.memo(function DataGrid({
             frozenOffsets,
             frozenBoundaryColIndex,
             visibleColIndices,
+            dateTimeColIndices,
         }),
         [
             booleanTypeMap,
@@ -5632,6 +5751,7 @@ export const DataGrid = React.memo(function DataGrid({
             frozenOffsets,
             frozenBoundaryColIndex,
             visibleColIndices,
+            dateTimeColIndices,
         ],
     );
 
@@ -5868,6 +5988,33 @@ export const DataGrid = React.memo(function DataGrid({
         if (!columnDrag) return '';
         if (columnDrag.colIndex === colIndex) return 'opacity-50';
         return columnDrag.overColIndex === colIndex ? 'bg-accent-primary/30' : '';
+    };
+    // "Show as date/time" toggle (#693), offered when the host keeps the set,
+    // for integer columns: by declared type, else by the loaded values. A
+    // column already shown as date/time always offers it, to turn it off.
+    const dateTimeItems = (colIndex: number, close: () => void): ContextMenuItem[] => {
+        if (!onDateTimeColumnsChange) return [];
+        const colName = columns[colIndex];
+        if (colName === undefined) return [];
+        const checked = dateTimeColIndices.has(colIndex);
+        const colType = columnTypeMap?.get(colName);
+        const isInteger = colType
+            ? isIntegerColumnType(colType)
+            : hasOnlyIntegerValues(data.map((row) => row[colIndex]));
+        if (!checked && !isInteger) return [];
+        return [
+            {
+                label: t('dataGrid.showAsDateTime'),
+                icon: Clock,
+                checked,
+                action: () => {
+                    onDateTimeColumnsChange(
+                        toggleSetValue(dateTimeColumns, columnLabels[colIndex]),
+                    );
+                    close();
+                },
+            },
+        ];
     };
     // Header cells of the visible columns (#1299): the header, its index in
     // `columns` and its rendered position among the data columns.
@@ -7065,6 +7212,13 @@ export const DataGrid = React.memo(function DataGrid({
 
                         menuItems.push({separator: true});
 
+                        // Touch has no header menu, so the actions sheet offers the toggle.
+                        if (contextMenu.compact) {
+                            menuItems.push(
+                                ...dateTimeItems(contextMenu.colIndex, () => setContextMenu(null)),
+                            );
+                        }
+
                         menuItems.push({
                             label:
                                 selectedRowIndices.size === mergedRows.length
@@ -7210,6 +7364,9 @@ export const DataGrid = React.memo(function DataGrid({
                             ),
                             ...columnVisibilityItems(headerContextMenu),
                             ...columnOrderItems(headerContextMenu),
+                            ...dateTimeItems(headerContextMenu.colIndex, () =>
+                                setHeaderContextMenu(null),
+                            ),
                             ...(formatRules.available
                                 ? [
                                       {

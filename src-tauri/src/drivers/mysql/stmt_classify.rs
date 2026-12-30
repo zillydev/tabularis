@@ -34,11 +34,16 @@ pub(super) fn session_effect(query: &str) -> SessionEffect {
     if query.contains("/*!") || query.contains("/*M!") {
         return SessionEffect::Unknown;
     }
-    SessionEffect::of_all(
+    let effect = SessionEffect::of_all(
         statements_without_comments(query, &SCAN_RULES)
             .iter()
             .map(|statement| statement_effect(&statement.trim().to_ascii_uppercase())),
-    )
+    );
+    // The server's `sql_mode` decides whether a backslash escapes a quote.
+    if effect == SessionEffect::None && query.contains('\\') && may_switch_database(query) {
+        return SessionEffect::Unknown;
+    }
+    effect
 }
 
 fn statement_effect(statement: &str) -> SessionEffect {
@@ -332,6 +337,28 @@ fn token_matches(tok: &str, kw: &str) -> bool {
             .next()
             .map_or(true, |c| !(c.is_ascii_alphanumeric() || c == '_')),
     }
+}
+
+/// Whether running `query` may change the connection's current database.
+///
+/// A `USE` can also sit behind another statement of the same text, or in an
+/// executable comment (`/*!50001 USE b */`). Telling it from a word in a
+/// string would depend on the server's `sql_mode`, so in such a text any `USE`
+/// counts. A wrong guess only costs a new connection.
+pub(super) fn may_switch_database(query: &str) -> bool {
+    let head = crate::drivers::common::strip_leading_sql_comments_for(query, *HASH_COMMENTS)
+        .to_uppercase();
+    if starts_with_keywords(&head, &["USE"]) {
+        return true;
+    }
+    let hides_statements =
+        !is_single_statement(query) || query.contains("/*!") || query.contains("/*M!");
+    hides_statements
+        && query
+            .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
+            // The version of an executable comment may touch the keyword.
+            .map(|word| word.trim_start_matches(|c: char| c.is_ascii_digit()))
+            .any(|word| word.eq_ignore_ascii_case("USE"))
 }
 
 /// Whether `query` has to bypass the prepared-statement protocol, which

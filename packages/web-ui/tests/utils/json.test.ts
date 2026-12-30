@@ -7,8 +7,9 @@ import {
     validateJson,
     parseJsonEditorValue,
     isHstoreColumn,
+    jsonTextLosesDigits,
     parseJsonForDisplay,
-    reformatJson,
+    reformatJsonText,
 } from '@/utils/json';
 
 describe('json', () => {
@@ -50,14 +51,13 @@ describe('json', () => {
             const shown = formatJsonForEditor(exact);
             expect(shown).toContain('"id": 1234567890123456789,');
             expect(parseJsonEditorValue(shown)).toBe(exact);
-            expect(reformatJson(shown)).toBe(exact);
+            expect(reformatJsonText(shown)).toBe(exact);
         });
 
         it('are shown as text and marked as not exact', () => {
-            expect(parseJsonForDisplay('{"id":9007199254740993}')).toEqual({
-                value: {id: '9007199254740993'},
-                isExact: false,
-            });
+            const text = '{"id":9007199254740993}';
+            expect(parseJsonForDisplay(text)).toEqual({id: '9007199254740993'});
+            expect(jsonTextLosesDigits(text)).toBe(true);
         });
 
         it('do not include numbers it reads back the same', () => {
@@ -67,7 +67,7 @@ describe('json', () => {
 
         it('leave text alone that looks like the mark', () => {
             const text = '{"id":9007199254740993,"s":"#1","t":"##"}';
-            expect(reformatJson(text)).toBe(text);
+            expect(reformatJsonText(text)).toBe(text);
         });
     });
 
@@ -170,6 +170,50 @@ describe('json', () => {
 
         it('returns raw text when parsing fails', () => {
             expect(parseJsonEditorValue('not valid json')).toBe('not valid json');
+        });
+    });
+
+    describe('numbers a JavaScript number cannot hold', () => {
+        const stored = '{"id":9007199254740993,"price":0.12345678901234567891,"n":[1,2.50,1e400]}';
+
+        it('shows their digits as stored', () => {
+            expect(formatJsonForEditor(stored)).toBe(
+                '{\n  "id": 9007199254740993,\n  "price": 0.12345678901234567891,\n' +
+                    '  "n": [\n    1,\n    2.5,\n    1e400\n  ]\n}',
+            );
+            expect(formatJsonForEditor('9007199254740993')).toBe('9007199254740993');
+        });
+
+        it('returns JSON text with their digits, so the driver stores them unchanged', () => {
+            expect(parseJsonEditorValue(formatJsonForEditor(stored))).toBe(
+                '{"id":9007199254740993,"price":0.12345678901234567891,"n":[1,2.5,1e400]}',
+            );
+            expect(parseJsonEditorValue('-9007199254740993')).toBe('-9007199254740993');
+        });
+
+        it('leaves digits inside strings and keys alone', () => {
+            const text = '{"9007199254740993":"id 9007199254740993 \\" 1e400"}';
+            expect(parseJsonEditorValue(text)).toEqual({
+                '9007199254740993': 'id 9007199254740993 " 1e400',
+            });
+            expect(parseJsonEditorValue('{"a":"\\"9007199254740993","b":9007199254740993}')).toBe(
+                '{"a":"\\"9007199254740993","b":9007199254740993}',
+            );
+        });
+
+        it('still returns a parsed value when every number fits', () => {
+            expect(parseJsonEditorValue('{"max":9007199254740991,"x":1.10,"y":-0.5e3}')).toEqual({
+                max: 9007199254740991,
+                x: 1.1,
+                y: -500,
+            });
+        });
+
+        it('leaves a string or a key alone that looks like a marked number once decoded', () => {
+            const text = String.raw`{"s":"\u006eumber0:123","\u006eumber1:4":"x","n":1e400}`;
+            expect(formatJsonForEditor(text)).toBe(
+                '{\n  "s": "number0:123",\n  "number1:4": "x",\n  "n": 1e400\n}',
+            );
         });
     });
 

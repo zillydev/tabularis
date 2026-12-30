@@ -284,39 +284,6 @@ pub(crate) fn export_select(
     columns: &[TableColumn],
     reads: &[ColumnRead],
 ) -> String {
-    let selected = columns
-        .iter()
-        .filter(|column| !column.is_generated)
-        .enumerate()
-        .map(|(index, column)| {
-            let name = dialect.quote_identifier(&column.name);
-            match reads.get(index).copied().unwrap_or(ColumnRead::Value) {
-                ColumnRead::Value => name,
-                // Reals are read as values and written by `sqlite_real`; only
-                // infinity, which the driver can't return, is read as text.
-                ColumnRead::Quoted => format!(
-                    "CASE typeof({name}) \
-                     WHEN 'text' THEN 'T' || (SELECT encoding FROM pragma_encoding) \
-                     || ':' || hex({name}) \
-                     WHEN 'real' THEN CASE WHEN abs({name}) = 9e999 \
-                     THEN CASE WHEN {name} > 0 THEN '9e999' ELSE '-9e999' END \
-                     ELSE {name} END \
-                     ELSE quote({name}) END AS {name}"
-                ),
-                ColumnRead::Text if dialect.postgres => format!("{name}::text AS {name}"),
-                ColumnRead::Text => format!("CAST({name} AS CHAR) AS {name}"),
-                // NULL stays NULL, apart from an empty value.
-                ColumnRead::Hex => {
-                    format!("CASE WHEN {name} IS NULL THEN NULL ELSE HEX({name}) END AS {name}")
-                }
-            }
-        })
-        .collect::<Vec<_>>();
-    let list = if selected.is_empty() {
-        "*".to_string()
-    } else {
-        selected.join(", ")
-    };
     // A built-in read aliases each column to its own name, and a bare name
     // in ORDER BY means the alias: sorting would follow the text form
     // (`10` before `2`) and could no longer use the key's index. The table's
@@ -339,7 +306,80 @@ pub(crate) fn export_select(
     } else {
         format!(" ORDER BY {}", keys.join(", "))
     };
-    format!("SELECT {list} FROM {table_ref}{order}")
+    format!(
+        "{}{order}",
+        export_select_unordered(dialect, schema, table, columns, reads)
+    )
+}
+
+/// [`export_select`] without the `ORDER BY`, so rows come in the table's own
+/// order, as the database dump has always written them.
+pub(crate) fn export_select_unordered(
+    dialect: &DumpDialect,
+    schema: Option<&str>,
+    table: &str,
+    columns: &[TableColumn],
+    reads: &[ColumnRead],
+) -> String {
+    let selected = columns
+        .iter()
+        .filter(|column| !column.is_generated)
+        .enumerate()
+        .map(|(index, column)| {
+            let name = dialect.quote_identifier(&column.name);
+            match reads.get(index).copied().unwrap_or(ColumnRead::Value) {
+                ColumnRead::Value => name,
+                // Reals are read as values and written by `sqlite_real`; only
+                // infinity, which the driver can't return, is read as text.
+                ColumnRead::Quoted => format!(
+                    "CASE typeof({name}) \
+                     WHEN 'text' THEN 'T' || (SELECT encoding FROM pragma_encoding) \
+                     || ':' || hex({name}) \
+                     WHEN 'real' THEN CASE WHEN abs({name}) = 9e999 \
+                     THEN CASE WHEN {name} > 0 THEN '9e999' ELSE '-9e999' END \
+                     ELSE {name} END \
+                     ELSE quote({name}) END AS {name}"
+                ),
+                ColumnRead::Text if dialect.postgres => format!("{name}::text AS {name}"),
+                ColumnRead::Text => format!("CAST({name} AS CHAR) AS {name}"),
+                // NULL stays NULL, apart from an empty value. See
+                // [`check_hex_reads`] for the marker.
+                ColumnRead::Hex => format!(
+                    "CASE WHEN {name} IS NULL THEN NULL \
+                     ELSE IFNULL(HEX({name}), '{HEX_TOO_LARGE}') END AS {name}"
+                ),
+            }
+        })
+        .collect::<Vec<_>>();
+    let list = if selected.is_empty() {
+        "*".to_string()
+    } else {
+        selected.join(", ")
+    };
+    format!("SELECT {list} FROM {}", dialect.table_ref(schema, table))
+}
+
+/// Stands for a value whose `HEX()` is longer than the server's
+/// `max_allowed_packet`, which MariaDB returns as NULL.
+const HEX_TOO_LARGE: &str = "too large";
+
+/// Fails the export instead of writing such a value as something else.
+pub(crate) fn check_hex_reads(
+    table: &str,
+    cells: &[SqlCell],
+    reads: &[ColumnRead],
+) -> Result<(), String> {
+    let too_large = cells
+        .iter()
+        .zip(reads)
+        .any(|(cell, read)| *read == ColumnRead::Hex && cell.value.as_str() == Some(HEX_TOO_LARGE));
+    if too_large {
+        return Err(format!(
+            "A binary value in table \"{table}\" is too large to export. Raise \
+             max_allowed_packet on the server to more than twice the value's size."
+        ));
+    }
+    Ok(())
 }
 
 /// One exported row as SQL values, following how each column was read.
@@ -761,7 +801,14 @@ async fn write_table_export(
                 None => progress_runtime.events.emit("export_progress", payload),
             };
         });
-        let mut writer = RowWriter::new(&mut body, &dialect, table);
+        let mut writer = RowWriter {
+            out: &mut body,
+            dialect: &dialect,
+            table,
+            batch: Vec::new(),
+            batch_bytes: 0,
+            columns: Vec::new(),
+        };
         if builtin {
             stream_sql_rows(
                 &drv,
@@ -771,7 +818,11 @@ async fn write_table_export(
                 table,
                 schema,
                 |names, cells| {
-                    writer.push_named(names, render_row(cells, &reads, &dialect))?;
+                    if writer.columns.is_empty() {
+                        writer.columns = names.to_vec();
+                    }
+                    check_hex_reads(table, &cells, &reads)?;
+                    writer.push(render_row(cells, &reads, &dialect))?;
                     progress.tick();
                     Ok(())
                 },
@@ -847,7 +898,10 @@ fn fallback_column_definitions(columns: &[TableColumn]) -> Vec<ColumnDefinition>
         .map(|column| ColumnDefinition {
             name: column.name.clone(),
             data_type: crate::drivers::common::full_type_without_unknown_srid(
-                column.full_type.as_deref().unwrap_or(column.data_type.as_str()),
+                column
+                    .full_type
+                    .as_deref()
+                    .unwrap_or(column.data_type.as_str()),
             ),
             is_nullable: column.is_nullable,
             is_pk: column.is_pk,
@@ -896,7 +950,7 @@ async fn table_structure(
 const INSERT_BATCH_BYTES: usize = 1024 * 1024;
 
 /// Batches rendered rows into `INSERT` statements of [`INSERT_BATCH_ROWS`].
-pub(super) struct RowWriter<'a, W: Write> {
+struct RowWriter<'a, W: Write> {
     out: &'a mut W,
     dialect: &'a DumpDialect,
     table: &'a str,
@@ -905,26 +959,7 @@ pub(super) struct RowWriter<'a, W: Write> {
     batch_bytes: usize,
 }
 
-impl<'a, W: Write> RowWriter<'a, W> {
-    pub(super) fn new(out: &'a mut W, dialect: &'a DumpDialect, table: &'a str) -> Self {
-        Self {
-            out,
-            dialect,
-            table,
-            columns: Vec::new(),
-            batch: Vec::new(),
-            batch_bytes: 0,
-        }
-    }
-
-    /// Adds a row of a result with these column names.
-    pub(super) fn push_named(&mut self, names: &[String], row: Vec<String>) -> Result<(), String> {
-        if self.columns.is_empty() {
-            self.columns = names.to_vec();
-        }
-        self.push(row)
-    }
-
+impl<W: Write> RowWriter<'_, W> {
     fn push(&mut self, row: Vec<String>) -> Result<(), String> {
         let bytes: usize = row.iter().map(String::len).sum();
         if self.batch_bytes + bytes > INSERT_BATCH_BYTES {
@@ -938,7 +973,7 @@ impl<'a, W: Write> RowWriter<'a, W> {
         Ok(())
     }
 
-    pub(super) fn flush(&mut self) -> Result<(), String> {
+    fn flush(&mut self) -> Result<(), String> {
         if self.batch.is_empty() {
             return Ok(());
         }

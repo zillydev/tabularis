@@ -23,44 +23,57 @@ export function isHstoreColumn(dataType?: string | null): boolean {
     return dataType?.toLowerCase() === 'hstore';
 }
 
-const STRING_OR_NUMBER = /"(?:[^"\\]|\\.)*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g;
+// An escape, a quote or a number. No nested repeats, which overflow the stack on a huge cell.
+const JSON_ESCAPE_QUOTE_OR_NUMBER = /\\.|"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g;
 
-/**
- * Parses valid JSON with the numbers JavaScript would round as text, in the
- * form `quoted` gives them.
- */
-function parseWithExactNumbers(
-    text: string,
-    quoted: (digits: string) => string,
-): {value: unknown; isExact: boolean} {
-    JSON.parse(text);
-    let isExact = true;
-    const marked = text.replace(STRING_OR_NUMBER, (token) => {
-        if (token.startsWith('"') || jsonNumberFitsInferredType(token, 'REAL')) return token;
-        isExact = false;
-        return JSON.stringify(quoted(token));
+/** Replaces the numbers of valid JSON text that `JSON.parse` would change. */
+function replaceLossyNumbers(text: string, replace: (number: string) => string): string {
+    let inString = false;
+    return text.replace(JSON_ESCAPE_QUOTE_OR_NUMBER, (token) => {
+        if (token === '"') inString = !inString;
+        else if (!inString && !jsonNumberFitsInferredType(token, 'REAL')) return replace(token);
+        return token;
     });
-    return {value: JSON.parse(marked), isExact};
-}
-
-/** Re-indents valid JSON and keeps the digits of every number. */
-export function reformatJson(text: string, indent = 0): string {
-    // Marks the numbers with something no string in the document holds.
-    const plain = JSON.stringify(JSON.parse(text));
-    let mark = '#';
-    while (plain.includes(mark)) mark += '#';
-    const {value} = parseWithExactNumbers(text, (digits) => mark + digits);
-    const marked = new RegExp(`"${mark}([^"]*)"`, 'g');
-    return JSON.stringify(value, null, indent).replace(marked, '$1');
 }
 
 /**
- * Parses JSON for a view that shows it. When a number does not fit into a
- * JavaScript number, `isExact` is false and it is shown as text, so the value
- * must not be written back.
+ * True when valid JSON text holds a number that `JSON.parse` would change, such as an
+ * integer past 2^53 or a decimal with more digits than a double keeps.
  */
-export function parseJsonForDisplay(text: string): {value: unknown; isExact: boolean} {
-    return parseWithExactNumbers(text, (digits) => digits);
+export function jsonTextLosesDigits(text: string): boolean {
+    let found = false;
+    replaceLossyNumbers(text, (number) => {
+        found = true;
+        return number;
+    });
+    return found;
+}
+
+/** Parses valid JSON for a read-only view, with the numbers JavaScript would round as text. */
+export function parseJsonForDisplay(text: string): unknown {
+    JSON.parse(text);
+    return JSON.parse(replaceLossyNumbers(text, (number) => `"${number}"`));
+}
+
+/**
+ * Re-indents JSON text and writes every number JavaScript cannot hold with its own digits.
+ * Throws a SyntaxError when the text is not valid JSON.
+ */
+export function reformatJsonText(text: string, indent?: number): string {
+    const parsed: unknown = JSON.parse(text);
+    if (!jsonTextLosesDigits(text)) return JSON.stringify(parsed, null, indent);
+
+    // Such numbers go through parse and stringify as marked strings. The mark is one that no
+    // decoded string or key holds: an escape in the text can spell it too.
+    const taken = new Set(JSON.stringify(parsed).match(/number\d+:/g));
+    let next = 0;
+    while (taken.has(`number${next}:`)) next += 1;
+    const mark = `number${next}:`;
+    const marked = replaceLossyNumbers(text, (number) => `"${mark}${number}"`);
+    return JSON.stringify(JSON.parse(marked), null, indent).replace(
+        new RegExp(`"${mark}([^"]*)"`, 'g'),
+        '$1',
+    );
 }
 
 /**
@@ -78,7 +91,7 @@ export function formatJsonForEditor(value: unknown): string {
     }
     if (typeof value === 'string') {
         try {
-            return reformatJson(value, 2);
+            return reformatJsonText(value, 2);
         } catch {
             return value;
         }
@@ -102,13 +115,14 @@ export function validateJson(text: string): string | null {
 /**
  * Parses a JSON editor value back to a structured value for submission.
  * Returns the parsed object/array/primitive, or the raw string if parsing fails.
- * JSON with a number JavaScript would round stays text, which databases read.
+ * Text with a number JavaScript cannot hold stays text (compact JSON), so the
+ * database gets the digits the user sees.
  */
 export function parseJsonEditorValue(text: string): unknown {
     if (text.trim() === '') return null;
     try {
-        const {value, isExact} = parseJsonForDisplay(text);
-        return isExact ? value : reformatJson(text);
+        const parsed: unknown = JSON.parse(text);
+        return jsonTextLosesDigits(text) ? reformatJsonText(text) : parsed;
     } catch {
         return text;
     }

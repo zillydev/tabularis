@@ -5,11 +5,14 @@ pub mod types;
 
 mod cancel;
 mod explain;
+mod predicate;
 mod single_row;
 
 #[cfg(test)]
 mod tests;
 
+use crate::commands::TransactionalCancelSignal;
+use crate::drivers::cancellable::{Cancellable, CancellableQuery};
 use crate::drivers::common::parse_unsafe_bigint_string;
 use crate::models::{
     ConnectionParams, ForeignKey, Index, Pagination, QueryResult, RoutineInfo, RoutineParameter,
@@ -17,6 +20,7 @@ use crate::models::{
 };
 use crate::pool_manager::get_sqlite_pool;
 use extract::extract_value;
+use predicate::{push_twin_eq, real_twin};
 use sqlx::{Column, Row};
 
 pub use explain::explain_query;
@@ -49,6 +53,7 @@ fn sqlite_column_from_row(row: &sqlx::sqlite::SqliteRow) -> Option<TableColumn> 
         is_nullable: notnull == 0,
         is_auto_increment: false,
         is_generated: hidden == 2 || hidden == 3,
+        is_invisible: false,
         // PRAGMA reports the default as SQL already.
         default_sql: dflt_value.clone(),
         default_value: dflt_value,
@@ -437,6 +442,8 @@ fn sqlite_push_expected_where(
         qb.push(" AND ");
         if val.is_null() {
             qb.push(format!("\"{}\" IS NULL", escape_identifier(col)));
+        } else if let Some(real) = real_twin(val) {
+            push_twin_eq(qb, col, val, real, " COLLATE BINARY");
         } else {
             qb.push(format!("\"{}\" = ", escape_identifier(col)));
             sqlite_push_pk_val(qb, val)?;
@@ -469,6 +476,8 @@ fn sqlite_push_pk_where(
         // may legitimately carry NULLs — `= NULL` never matches, use IS NULL.
         if val.is_null() {
             qb.push(format!("\"{}\" IS NULL", escape_identifier(col)));
+        } else if let Some(real) = real_twin(val) {
+            push_twin_eq(qb, col, val, real, "");
         } else {
             qb.push(format!("\"{}\" = ", escape_identifier(col)));
             sqlite_push_pk_val(qb, val)?;
@@ -492,11 +501,15 @@ pub async fn save_blob_column_to_file(
         escape_identifier(table)
     ));
     sqlite_push_pk_where(&mut qb, pk_map)?;
+    // One read transaction, so the row read is from the snapshot checked.
+    let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
+    predicate::reject_ambiguous(&mut tx, table, pk_map, None).await?;
     let row = qb
         .build()
-        .fetch_one(&pool)
+        .fetch_one(&mut *tx)
         .await
         .map_err(|e| e.to_string())?;
+    tx.commit().await.map_err(|e| e.to_string())?;
     let bytes: Vec<u8> = row.try_get(0).map_err(|e| e.to_string())?;
     std::fs::write(file_path, bytes).map_err(|e| e.to_string())
 }
@@ -514,11 +527,15 @@ pub async fn fetch_blob_column_as_data_url(
         escape_identifier(table)
     ));
     sqlite_push_pk_where(&mut qb, pk_map)?;
+    // One read transaction, so the row read is from the snapshot checked.
+    let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
+    predicate::reject_ambiguous(&mut tx, table, pk_map, None).await?;
     let row = qb
         .build()
-        .fetch_one(&pool)
+        .fetch_one(&mut *tx)
         .await
         .map_err(|e| e.to_string())?;
+    tx.commit().await.map_err(|e| e.to_string())?;
     let bytes: Vec<u8> = row.try_get(0).map_err(|e| e.to_string())?;
     Ok(crate::drivers::common::encode_blob_full(&bytes))
 }
@@ -529,8 +546,12 @@ pub async fn delete_record(
     pk_map: &HashMap<String, serde_json::Value>,
 ) -> Result<u64, String> {
     let pool = get_sqlite_pool(params).await?;
-    let qb = sqlx::QueryBuilder::new(format!("DELETE FROM \"{}\"", escape_identifier(table)));
-    single_row::execute_on_one_row(&pool, table, qb, |qb| sqlite_push_pk_where(qb, pk_map)).await
+    let mut qb = sqlx::QueryBuilder::<sqlx::Sqlite>::new(format!(
+        "DELETE FROM \"{}\" WHERE ",
+        escape_identifier(table)
+    ));
+    sqlite_push_pk_where(&mut qb, pk_map)?;
+    predicate::execute_guarded(&pool, table, pk_map, None, qb).await
 }
 
 pub async fn update_record(
@@ -604,17 +625,19 @@ pub async fn update_record_with_expected(
         serde_json::Value::Null => {
             qb.push("NULL");
         }
-        _ => return Err("Unsupported Value type".into()),
+        // SQLite has no JSON type: store the text, as the MySQL driver does.
+        val @ (serde_json::Value::Object(_) | serde_json::Value::Array(_)) => {
+            qb.push_bind(val.to_string());
+        }
     }
 
-    single_row::execute_on_one_row(&pool, table, qb, |qb| {
-        sqlite_push_pk_where(qb, pk_map)?;
-        match expected_values {
-            Some(expected) => sqlite_push_expected_where(qb, pk_map, expected),
-            None => Ok(()),
-        }
-    })
-    .await
+    qb.push(" WHERE ");
+    sqlite_push_pk_where(&mut qb, pk_map)?;
+    if let Some(expected) = expected_values {
+        sqlite_push_expected_where(&mut qb, pk_map, expected)?;
+    }
+
+    predicate::execute_guarded(&pool, table, pk_map, expected_values, qb).await
 }
 
 pub async fn insert_record(
@@ -680,7 +703,10 @@ pub async fn insert_record(
                 serde_json::Value::Null => {
                     separated.push("NULL");
                 }
-                _ => return Err("Unsupported value type".into()),
+                // SQLite has no JSON type: store the text, as the MySQL driver does.
+                val @ (serde_json::Value::Object(_) | serde_json::Value::Array(_)) => {
+                    separated.push_bind(val.to_string());
+                }
             }
         }
         separated.push_unseparated(")");
@@ -913,15 +939,26 @@ pub async fn execute_read_only_query(
     limit: Option<u32>,
     page: u32,
 ) -> Result<QueryResult, String> {
+    let mut run = begin_read_only(params).await?;
+    let outcome = run
+        .exec_within_query_timeout(params, query, limit, page)
+        .await?;
+    end_read_only(run, params).await;
+    outcome
+}
+
+async fn begin_read_only(params: &ConnectionParams) -> Result<cancel::InFlight, String> {
     use sqlx::Executor as _;
     let mut run = acquire_sqlite_run(params).await?;
     run.conn()
         .execute(sqlx::raw_sql("PRAGMA query_only = ON; BEGIN"))
         .await
         .map_err(|e| e.to_string())?;
-    let outcome = run
-        .exec_within_query_timeout(params, query, limit, page)
-        .await?;
+    Ok(run)
+}
+
+async fn end_read_only(mut run: cancel::InFlight, params: &ConnectionParams) {
+    use sqlx::Executor as _;
     let cleanup = if params.read_only {
         "ROLLBACK"
     } else {
@@ -930,6 +967,38 @@ pub async fn execute_read_only_query(
     match run.conn().execute(sqlx::raw_sql(cleanup)).await {
         Ok(_) => run.release().await,
         Err(e) => log::warn!("SQLite: resetting after a read-only query failed: {e}"),
+    }
+}
+
+/// Runs a query until it ends or `cancel` is signalled. A stopped statement
+/// is reported only once SQLite has ended it.
+pub async fn execute_cancellable(
+    query: CancellableQuery<'_>,
+    cancel: &TransactionalCancelSignal,
+) -> Result<Cancellable<QueryResult>, String> {
+    let params = query.params;
+    let start = async {
+        if query.read_only {
+            begin_read_only(params).await
+        } else {
+            acquire_sqlite_run(params).await
+        }
+    };
+    let mut run = tokio::select! {
+        biased;
+        // The query has not been sent yet.
+        _ = cancel.notified() => return Ok(Cancellable::Stopped),
+        run = start => run?,
+    };
+    let (outcome, ended) = run
+        .exec_until_cancelled(params, query.query, query.limit, cancel)
+        .await;
+    if ended {
+        if query.read_only {
+            end_read_only(run, params).await;
+        } else {
+            run.release().await;
+        }
     }
     outcome
 }
@@ -1445,8 +1514,10 @@ impl SqliteDriver {
                     explain: true,
                     readonly: false,
                     read_only_queries: true,
+                    readonly_session_properties: false,
                     // Comes with tab sessions for this driver (#1745).
                     manual_commit: false,
+                    write_undo: false,
                     table_copy: false,
                     transactional_batch: true,
                     table_export: None,
@@ -1731,6 +1802,14 @@ impl DatabaseDriver for SqliteDriver {
         _schema: Option<&str>,
     ) -> Result<crate::models::QueryResult, String> {
         execute_read_only_query(params, query, limit, page).await
+    }
+
+    async fn execute_cancellable(
+        &self,
+        query: CancellableQuery<'_>,
+        cancel: &TransactionalCancelSignal,
+    ) -> Result<Cancellable<QueryResult>, String> {
+        execute_cancellable(query, cancel).await
     }
 
     async fn execute_batch(
