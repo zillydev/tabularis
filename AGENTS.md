@@ -95,7 +95,7 @@ This project is indexed by GitNexus as **tabularis** (24869 symbols, 59001 relat
 
 ## This fork
 
-A personal fork of [TabularisDB/tabularis](https://github.com/TabularisDB/tabularis), kept as a few commits on top of an upstream release. Keep each change small and in its own commit, and put fork-only text outside this section in files upstream does not have. [FEATURES.md](FEATURES.md) lists what the fork adds. There is no `CLAUDE.md`, because Claude Code skips the parent folder's `AGENTS.md` when a project has one; `.gitnexusrc` stops `gitnexus analyze` from creating it.
+A personal fork of [TabularisDB/tabularis](https://github.com/TabularisDB/tabularis), kept as a few commits on top of an upstream release. Keep each change small and in its own commit, and put fork-only text outside this section in files upstream does not have. [FEATURES.md](FEATURES.md) lists what the fork adds. There is no `CLAUDE.md`, because Claude Code skips the parent folder's `AGENTS.md` when a project has one; `.gitnexusrc` stops `gitnexus analyze` from creating it. GitNexus is not installed or configured on this Mac, so skip the upstream GitNexus block above, including its "Always Do" and "Never Do" rules.
 
 | Command | What it does |
 |---|---|
@@ -103,7 +103,7 @@ A personal fork of [TabularisDB/tabularis](https://github.com/TabularisDB/tabula
 | `make lint` | ESLint, Prettier, the theme token check and the TypeScript type check |
 | `make test` | `make lint`, then the Rust and frontend suites |
 | `make build` | Build the `.app` without installing or launching it, with the updater turned off |
-| `make install` | Build, then replace the app in `/Applications`. Only as the step after the user's "merge" |
+| `make install` | Build, then replace the app in `/Applications`. Only as the step after the user's "merge", from the main copy once the branch has landed: `make -C "$(ccm repo ls tabularis --path)" install` |
 | `make uninstall` | User action only: deletes the app from `/Applications` |
 | `make dev`, `make dev-hot` | User action only: open a visible window on the user's saved connections |
 
